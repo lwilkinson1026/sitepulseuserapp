@@ -26,6 +26,14 @@ export interface RawFuelEvent {
 export interface EngineSession {
   startMs: number;
   endMs: number;
+  // Engine state carried by the closing engine.stop edge ('idle' for a normal
+  // stop, 'failed_engine_bogged' etc. for a fault). Null when the stop never
+  // arrived (still running, or the session was closed by the next start).
+  endState?: string | null;
+  // The engine is still running: endMs is "now", not a real stop.
+  open?: boolean;
+  // The stop was never seen; endMs is an estimate (next start, or the cap).
+  unpaired?: boolean;
 }
 
 // 'stale' = the engine kept running well past the point the model says the
@@ -123,15 +131,14 @@ function makeRuntimeFn(sessions: EngineSession[]) {
   };
 }
 
-export function computeFuelModel(
+// Pair the engine listener's start/stop edges into runtime sessions. Shared by
+// the fuel model and the engine-hours model (lib/engineActivity) so both agree
+// on what counts as the engine physically running. `events` may be unsorted.
+export function pairEngineSessions(
   rawEvents: RawFuelEvent[],
-  settings: FuelSettings,
   nowMs: number,
-): FuelModel {
+): { sessions: EngineSession[]; engineRunning: boolean } {
   const events = [...rawEvents].sort((a, b) => a.atMs - b.atMs);
-  const tank = settings.tankGallons;
-
-  // ── 1. Pair engine start/stop into runtime sessions ──────────────────────
   const sessions: EngineSession[] = [];
   const maxUnpairedMs = MAX_UNPAIRED_SESSION_HOURS * 3_600_000;
   let openStart: number | null = null;
@@ -142,12 +149,21 @@ export function computeFuelModel(
       // listener restarted mid-run). Close the prior session at this start,
       // but cap it — the gap can be days.
       if (openStart !== null) {
-        sessions.push({ startMs: openStart, endMs: Math.min(e.atMs, openStart + maxUnpairedMs) });
+        sessions.push({
+          startMs: openStart,
+          endMs: Math.min(e.atMs, openStart + maxUnpairedMs),
+          endState: null,
+          unpaired: true,
+        });
       }
       openStart = e.atMs;
     } else if (e.kind === 'engine.stop') {
       if (openStart !== null) {
-        sessions.push({ startMs: openStart, endMs: e.atMs });
+        sessions.push({
+          startMs: openStart,
+          endMs: e.atMs,
+          endState: e.payload.state as string,
+        });
         openStart = null;
       }
       // A stop with no open start means we dropped the start — ignore it.
@@ -155,8 +171,29 @@ export function computeFuelModel(
   }
   const engineRunning = openStart !== null;
   if (openStart !== null) {
-    sessions.push({ startMs: openStart, endMs: Math.min(nowMs, openStart + maxUnpairedMs) });
+    // Past the cap the stop was almost certainly lost, not still pending.
+    const capped = nowMs > openStart + maxUnpairedMs;
+    sessions.push({
+      startMs: openStart,
+      endMs: Math.min(nowMs, openStart + maxUnpairedMs),
+      endState: null,
+      open: !capped,
+      unpaired: capped,
+    });
   }
+  return { sessions, engineRunning };
+}
+
+export function computeFuelModel(
+  rawEvents: RawFuelEvent[],
+  settings: FuelSettings,
+  nowMs: number,
+): FuelModel {
+  const events = [...rawEvents].sort((a, b) => a.atMs - b.atMs);
+  const tank = settings.tankGallons;
+
+  // ── 1. Pair engine start/stop into runtime sessions ──────────────────────
+  const { sessions, engineRunning } = pairEngineSessions(events, nowMs);
 
   const runtime = makeRuntimeFn(sessions);
 

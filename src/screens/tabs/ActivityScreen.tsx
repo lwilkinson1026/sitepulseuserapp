@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
@@ -6,16 +6,28 @@ import {
   Text,
   View,
 } from 'react-native';
-import { BillingPanel, Eyebrow, FigCaption, FuelPanel, Screen, SecondaryCTA } from '../../components';
+import {
+  BillingPanel,
+  EnginePanel,
+  Eyebrow,
+  FigCaption,
+  FuelPanel,
+  Screen,
+  SecondaryCTA,
+} from '../../components';
 import { useAuth } from '../../hooks/AuthContext';
 import { useUnitEvents, type EventEntry } from '../../hooks/useUnitEvents';
 import type { EventKind } from '../../firebase/types';
 import { colors, fonts, hairline, spacing, tracking, typeScale } from '../../theme';
 import { useActiveUnit } from '../../hooks/ActiveUnitContext';
 
-// Reverse-chronological event log backed by units/{unitId}/events.
-// The Pi and cloud functions append here; we render the last N with the
-// same formatting the Sentry tab uses for motion rows.
+// The unit's usage page, top to bottom: billing (rentals only), the engine
+// hour meter and run patterns, the fuel dashboard, then the raw
+// reverse-chronological event log backed by units/{unitId}/events.
+// All times are shown in the unit's timezone, not the phone's.
+
+// Rows of the event log shown before "show all".
+const LOG_PREVIEW = 12;
 
 // Display labels for each EventKind. Kept here (rather than in types.ts)
 // because mapping is purely a presentation concern.
@@ -96,30 +108,37 @@ function summarize(event: EventEntry): string {
   }
 }
 
-function formatTs(event: EventEntry): string {
+function formatTs(event: EventEntry, timeZone: string | undefined): string {
   const d = event.at?.toDate ? event.at.toDate() : null;
   if (!d) return '—';
-  const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) {
-    return d.toLocaleTimeString([], {
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-    });
+  const format = (tz: string | undefined) => {
+    const day = (x: Date) =>
+      x.toLocaleDateString('en-US', { timeZone: tz, year: 'numeric', month: 'short', day: 'numeric' });
+    if (day(d) === day(new Date())) {
+      return d.toLocaleTimeString([], {
+        timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+      });
+    }
+    // Yesterday or earlier — keep the calendar day visible.
+    return d.toLocaleString([], {
+      timeZone: tz, month: 'short', day: 'numeric',
+      hour: '2-digit', minute: '2-digit', hour12: false,
+    }).toUpperCase();
+  };
+  try {
+    return format(timeZone);
+  } catch {
+    return format(undefined); // unknown zone id — fall back to the device's
   }
-  // Yesterday or earlier — keep the calendar day visible.
-  return d.toLocaleString([], {
-    month: 'short', day: 'numeric',
-    hour: '2-digit', minute: '2-digit', hour12: false,
-  }).toUpperCase();
 }
 
 export function ActivityScreen() {
-  const { unitId } = useActiveUnit();
+  const { unitId, unit } = useActiveUnit();
   const { signOutNow, user } = useAuth();
   const events = useUnitEvents(unitId, { pageSize: 50 });
+  const [showAll, setShowAll] = useState(false);
+  const timeZone = unit?.regionTimezone || undefined;
+  const visible = showAll ? events.events : events.events.slice(0, LOG_PREVIEW);
 
   return (
     <Screen>
@@ -128,19 +147,21 @@ export function ActivityScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.header}>
-          <Eyebrow
-            parts={['05 / Activity', `${events.events.length} events`]}
-          />
+          <Eyebrow parts={unitId ? ['05 / Activity', unitId] : ['05 / Activity']} />
         </View>
 
         <BillingPanel unitId={unitId} />
 
-        <View style={styles.fuel}>
+        <View style={styles.section}>
+          <EnginePanel unitId={unitId} timeZone={timeZone} />
+        </View>
+
+        <View style={[styles.section, styles.sectionGap]}>
           <FuelPanel unitId={unitId} />
         </View>
 
         <View style={styles.listHeader}>
-          <Eyebrow parts={['Event log']} />
+          <Eyebrow parts={['Event log', `Last ${events.events.length}`]} />
         </View>
 
         <View style={styles.list}>
@@ -155,9 +176,9 @@ export function ActivityScreen() {
           ) : events.events.length === 0 ? (
             <Text style={styles.empty}>NO EVENTS YET</Text>
           ) : (
-            events.events.map((evt) => (
+            visible.map((evt) => (
               <View key={evt.id} style={styles.row}>
-                <Text style={styles.ts}>{formatTs(evt)}</Text>
+                <Text style={styles.ts}>{formatTs(evt, timeZone)}</Text>
                 <View style={styles.entry}>
                   <Text style={styles.kind}>
                     {KIND_LABEL[evt.kind] ?? evt.kind.toUpperCase()}
@@ -168,6 +189,15 @@ export function ActivityScreen() {
             ))
           )}
         </View>
+
+        {events.events.length > LOG_PREVIEW && (
+          <View style={styles.more}>
+            <SecondaryCTA
+              label={showAll ? 'Show fewer' : `Show all ${events.events.length}`}
+              onPress={() => setShowAll((v) => !v)}
+            />
+          </View>
+        )}
 
         <View style={styles.account}>
           <Text style={styles.accountLabel}>SIGNED IN AS</Text>
@@ -191,11 +221,13 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xxl,
   },
   header: { paddingTop: spacing.md, paddingBottom: spacing.lg },
-  fuel: {
+  section: {
     paddingBottom: spacing.lg,
     borderBottomWidth: hairline,
     borderBottomColor: colors.borderHairline,
   },
+  sectionGap: { paddingTop: spacing.lg },
+  more: { paddingTop: spacing.md },
   listHeader: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
   list: {
     borderTopWidth: hairline,
