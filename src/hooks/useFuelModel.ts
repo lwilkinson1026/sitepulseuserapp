@@ -31,7 +31,10 @@ export interface UseFuelModel {
   refuel: (method: FuelRefuelMethod, gallons: number | null) => Promise<void>;
 }
 
-export function useFuelModel(unitId: string | null): UseFuelModel {
+export function useFuelModel(
+  unitId: string | null,
+  timeZone?: string | null,
+): UseFuelModel {
   const events = useUnitEvents(unitId, { pageSize: EVENT_PAGE_SIZE });
   const settingsDoc = useUnitDoc<FuelSettings>(
     unitId,
@@ -59,8 +62,8 @@ export function useFuelModel(unitId: string | null): UseFuelModel {
   );
 
   const model = useMemo(
-    () => computeFuelModel(rawEvents, settings, nowMs),
-    [rawEvents, settings, nowMs],
+    () => computeFuelModel(rawEvents, settings, nowMs, timeZone),
+    [rawEvents, settings, nowMs, timeZone],
   );
 
   const refuel = useCallback(

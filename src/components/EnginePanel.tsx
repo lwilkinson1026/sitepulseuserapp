@@ -13,8 +13,9 @@ import { Eyebrow } from './Eyebrow';
 import { LiveDot } from './LiveDot';
 import { useEngineActivity } from '../hooks/useEngineActivity';
 import { useUnitDoc } from '../hooks/useUnitDoc';
-import { tzOffsetMs, type EngineRun } from '../lib/engineActivity';
-import type { EngineState } from '../firebase/types';
+import type { EngineRun } from '../lib/engineActivity';
+import { tzOffsetMs } from '../lib/unitTime';
+import type { EngineState, EngineStatsDoc } from '../firebase/types';
 import { colors, fonts, hairline, spacing, tracking, typeScale } from '../theme';
 
 interface EnginePanelProps {
@@ -95,11 +96,28 @@ function niceMax(v: number, steps: number[]): number {
   return steps[steps.length - 1];
 }
 
+// How a run ended, from the state on its closing stop edge. A normal stop
+// reads 'stopping' (or 'idle'), which needs no comment. `failed_timeout` is
+// the charge loop reaching its configured time limit — routine, not a fault.
+const END_LABEL: Record<string, string> = {
+  failed_timeout: 'TIME LIMIT',
+  failed_engine_bogged: 'BOGGED',
+  failed_low_voltage: 'LOW VOLTAGE',
+  failed_overtemp: 'OVERTEMP',
+  failed_no_load: 'NO LOAD',
+};
+
 function runOutcome(run: EngineRun): { text: string; fault: boolean } {
   if (run.open) return { text: 'RUNNING', fault: false };
-  const fault = !!run.endState && run.endState.startsWith('failed_');
+  const failed = !!run.endState && run.endState.startsWith('failed_');
+  const fault = failed && run.endState !== 'failed_timeout';
   const parts: string[] = [];
-  if (fault) parts.push(run.endState!.replace('failed_', '').replace(/_/g, ' ').toUpperCase());
+  if (failed) {
+    parts.push(
+      END_LABEL[run.endState!] ??
+        run.endState!.replace('failed_', '').replace(/_/g, ' ').toUpperCase(),
+    );
+  }
   if (run.cranks > 1) parts.push(`${run.cranks} CRANKS`);
   return { text: parts.join('  ·  '), fault };
 }
@@ -109,6 +127,10 @@ function runOutcome(run: EngineRun): { text: string; fault: boolean } {
 export function EnginePanel({ unitId, timeZone }: EnginePanelProps) {
   const { loading, activity: a, truncated, error } = useEngineActivity(unitId, timeZone);
   const engineDoc = useUnitDoc<EngineState>(unitId, 'current', 'engine');
+  // Server-kept hour meter (functions/src/engineStats.ts). Absent until that
+  // function has seen the unit's engine change state once; until then the
+  // hero falls back to the total derived from the event log.
+  const statsDoc = useUnitDoc<EngineStatsDoc>(unitId, 'current', 'engineStats');
   const [range, setRange] = useState<Range>(14);
   // Selection is stored by day key / hour so it survives range changes and
   // the 30 s recompute. Null means "the default" (today / the peak hour).
@@ -153,8 +175,20 @@ export function EnginePanel({ unitId, timeZone }: EnginePanelProps) {
     status = 'IDLE';
   }
 
+  // ── Hour meter ────────────────────────────────────────────────────────────
+  const stats = statsDoc.data;
+  const metered = !!stats && typeof stats.totalRunSec === 'number';
+  const meterHours = metered
+    ? (stats!.totalRunSec +
+        (stats!.runStartedAt
+          ? Math.max(0, (nowMs - stats!.runStartedAt.toMillis()) / 1000)
+          : 0)) /
+      3600
+    : a.totalHours;
+  const estimated = metered ? (stats!.estimatedSessions ?? 0) : a.estimatedSessions;
+
   // ── Hero sub-line ─────────────────────────────────────────────────────────
-  const heroSub = !a.hasData
+  const heroSub = !a.hasData && !(metered && meterHours > 0)
     ? 'NO ENGINE RUNS RECORDED YET'
     : [
         a.trackedSinceMs !== null
@@ -188,12 +222,17 @@ export function EnginePanel({ unitId, timeZone }: EnginePanelProps) {
         <Text style={styles.heroEyebrow}>ENGINE HOURS</Text>
         <View style={styles.heroRow}>
           <Text style={styles.heroNumeric} numberOfLines={1} adjustsFontSizeToFit>
-            {fmtHours(a.totalHours)}
-            {truncated ? '+' : ''}
+            {fmtHours(meterHours)}
+            {!metered && truncated ? '+' : ''}
           </Text>
           <Text style={styles.heroUnit}>HRS</Text>
         </View>
         <Text style={styles.heroSub}>{heroSub}</Text>
+        {estimated > 0 && (
+          <Text style={styles.heroSub}>
+            INCLUDES {estimated} {estimated === 1 ? 'RUN' : 'RUNS'} OF ESTIMATED LENGTH
+          </Text>
+        )}
       </View>
 
       <View style={styles.statusRow}>

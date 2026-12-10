@@ -157,7 +157,7 @@ export function ActivityScreen() {
         </View>
 
         <View style={[styles.section, styles.sectionGap]}>
-          <FuelPanel unitId={unitId} />
+          <FuelPanel unitId={unitId} timeZone={timeZone} />
         </View>
 
         <View style={styles.listHeader}>

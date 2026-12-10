@@ -27,6 +27,7 @@
 //
 // Pure and deterministic — no React, no Firestore.
 
+import { tzOffsetMs } from './unitTime';
 import {
   pairEngineSessions,
   type EngineSession,
@@ -64,6 +65,8 @@ export interface EngineActivity {
   totalHours: number;
   totalRuns: number;
   falseStarts: number;
+  /** Sessions whose stop was never logged; their length is an estimate. */
+  estimatedSessions: number;
   trackedSinceMs: number | null;      // first engine edge on record
   longestRunMs: number | null;
   // Now
@@ -84,52 +87,6 @@ export interface EngineActivity {
   peakHour: number | null;
   // List
   recentRuns: EngineRun[];            // newest first, includes a running one
-}
-
-// ── Timezone helpers ────────────────────────────────────────────────────────
-// "Local ms" = a UTC instant shifted by the zone's offset, so plain UTC
-// arithmetic (floor to day, getUTCHours…) yields unit-local calendar values.
-
-const formatterCache = new Map<string, Intl.DateTimeFormat | null>();
-
-function formatterFor(timeZone: string): Intl.DateTimeFormat | null {
-  if (formatterCache.has(timeZone)) return formatterCache.get(timeZone) ?? null;
-  let f: Intl.DateTimeFormat | null = null;
-  try {
-    f = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-    });
-  } catch {
-    f = null; // unknown zone id, or a runtime without Intl timezone data
-  }
-  formatterCache.set(timeZone, f);
-  return f;
-}
-
-/** Offset (ms) to add to a UTC instant to get wall-clock time in `timeZone`. */
-export function tzOffsetMs(ms: number, timeZone: string | null | undefined): number {
-  const f = timeZone ? formatterFor(timeZone) : null;
-  if (!f) return -new Date(ms).getTimezoneOffset() * 60_000; // device zone
-  const parts: Record<string, number> = {};
-  for (const p of f.formatToParts(new Date(ms))) {
-    if (p.type !== 'literal') parts[p.type] = Number(p.value);
-  }
-  const asUtc = Date.UTC(
-    parts.year,
-    parts.month - 1,
-    parts.day,
-    parts.hour % 24,
-    parts.minute,
-    parts.second,
-  );
-  return asUtc - Math.floor(ms / 1000) * 1000;
 }
 
 function dayKey(localMs: number): string {
@@ -278,6 +235,7 @@ export function computeEngineActivity(
     totalHours: totalMs / HOUR_MS,
     totalRuns: runs.length,
     falseStarts,
+    estimatedSessions: sessions.filter((s) => s.unpaired).length,
     trackedSinceMs,
     longestRunMs,
     running,

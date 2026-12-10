@@ -15,6 +15,7 @@
 // so it's trivially testable. The hook (useFuelModel) feeds it raw events.
 
 import type { FuelSettings } from '../firebase/types';
+import { startOfDayMs } from './unitTime';
 
 // A minimal, source-agnostic view of an event the model cares about.
 export interface RawFuelEvent {
@@ -89,6 +90,7 @@ const DRY_SOC_FULL = 95;             // socAtStop ≥ this ⇒ not a dry stop
 const PLAUSIBLE_LOW = 0.3;            // calibration runtime sanity band (× expected)
 const PLAUSIBLE_HIGH = 3.0;
 const MAX_UNPAIRED_SESSION_HOURS = 8; // cap a session whose stop never arrived
+const MIN_UNPAIRED_CAP_MS = 30 * 60_000; // floor for the learned cap below
 const STALE_AFTER_EMPTY_HOURS = 2;    // runtime past "empty" ⇒ unlogged refuel
 const DAY_MS = 86_400_000;
 
@@ -181,6 +183,23 @@ export function pairEngineSessions(
       unpaired: capped,
     });
   }
+
+  // A session whose stop was lost (the engine listener restarted mid-run) has
+  // an unknown length. Eight hours is the worst case, and on real data it is
+  // far too generous: UNIT-001's three lost stops added 24 h to 96 h of
+  // measured runtime, when no measured run there had ever passed ~2 h. So once
+  // the unit has completed runs on record, a lost-stop session is assumed to
+  // be no longer than the longest run we actually measured.
+  let longestPairedMs = 0;
+  for (const s of sessions) {
+    if (!s.unpaired && !s.open) longestPairedMs = Math.max(longestPairedMs, s.endMs - s.startMs);
+  }
+  if (longestPairedMs > 0) {
+    const capMs = Math.max(longestPairedMs, MIN_UNPAIRED_CAP_MS);
+    for (const s of sessions) {
+      if (s.unpaired) s.endMs = Math.min(s.endMs, s.startMs + capMs);
+    }
+  }
   return { sessions, engineRunning };
 }
 
@@ -188,6 +207,8 @@ export function computeFuelModel(
   rawEvents: RawFuelEvent[],
   settings: FuelSettings,
   nowMs: number,
+  // Unit timezone for the "today" boundary; the device's when omitted.
+  timeZone?: string | null,
 ): FuelModel {
   const events = [...rawEvents].sort((a, b) => a.atMs - b.atMs);
   const tank = settings.tankGallons;
@@ -309,11 +330,7 @@ export function computeFuelModel(
     projectedEmptyMs = nowMs + runwayDays * DAY_MS;
   }
 
-  const startOfToday = (() => {
-    const d = new Date(nowMs);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  })();
+  const startOfToday = startOfDayMs(nowMs, timeZone);
   const runtimeTodayHours = runtime(startOfToday, nowMs);
 
   const sparkline: number[] = [];
