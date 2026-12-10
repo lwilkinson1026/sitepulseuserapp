@@ -7,3 +7,4 @@ export { onEventCreated } from './pushFanout';
 export { createRentalCheckout, createBillingPortal, stripeWebhook } from './billing';
 export { fleetMcp } from './fleetMcp';
 export { grokAlertOnTelemetry, grokAlertOnEngine, grokAlertOfflineSweep } from './grokAlerts';
+export { engineStatsOnEngine } from './engineStats';

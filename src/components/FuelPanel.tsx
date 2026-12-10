@@ -24,6 +24,8 @@ import { colors, fonts, hairline, spacing, tracking, typeScale } from '../theme'
 
 interface FuelPanelProps {
   unitId: string | null;
+  /** IANA zone of the unit, so "hrs today" matches the engine panel's day. */
+  timeZone?: string | null;
 }
 
 // Which button opened the amount sheet. `full` treats the amount as optional
@@ -44,8 +46,8 @@ function runwayLabel(days: number | null): { value: string; unit: string } {
   return { value: String(Math.round(days)), unit: 'DAYS' };
 }
 
-export function FuelPanel({ unitId }: FuelPanelProps) {
-  const { loading, model, settings, error, refuel } = useFuelModel(unitId);
+export function FuelPanel({ unitId, timeZone }: FuelPanelProps) {
+  const { loading, model, settings, error, refuel } = useFuelModel(unitId, timeZone);
   const [draft, setDraft] = useState<RefuelDraft>(null);
   const [amountText, setAmountText] = useState('');
   const [submitting, setSubmitting] = useState(false);

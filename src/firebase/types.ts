@@ -474,6 +474,24 @@ export interface EngineState {
   lastEvalAt?: Timestamp;
 }
 
+// units/{unitId}/current/engineStats — the engine hour meter, kept by the
+// engineStats Cloud Function from state changes on current/engine. Never
+// written by the Pi or the client. Absent until the function first runs for
+// the unit; the app then falls back to totals derived from the event log.
+export interface EngineStatsDoc {
+  totalRunSec: number;             // lifetime seconds in running/charging
+  sessionCount: number;            // closed running spans (re-cranks count separately)
+  runStartedAt: Timestamp | null;  // set while the engine is running
+  lastRunEndedAt?: Timestamp | null;
+  lastRunSec?: number;
+  // Spans whose length had to be guessed: history from before the meter
+  // existed with a lost stop, or a run closed by a controller restart.
+  estimatedSessions: number;
+  seededAt: Timestamp;             // when history was folded in from the event log
+  seedRunSec: number;              // how much of totalRunSec came from that seed
+  updatedAt: Timestamp;
+}
+
 export interface CameraState {
   streaming: boolean;
   hlsUrl: string | null;           // populated when streaming === true
