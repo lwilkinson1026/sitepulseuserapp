@@ -72,9 +72,10 @@ CHANNELS: Dict[str, int] = {
 
 # LCD wake verification. After a press the panel lights within ~3 s.
 LCD_WAKE_ATTEMPTS = 3
-LCD_SETTLE_S      = 1.0   # ignore readings this soon after a press
+LCD_SETTLE_S      = 1.5   # ignore readings this soon after a press
 LCD_READING_WAIT_S = 8.0  # two burst windows plus the settle time
-LCD_FRESH_S       = 4.0   # command path: how recent "already lit" must be
+LCD_FRESH_S       = 6.0   # command path: how recent a reading must be. A burst
+                          # verdict spans up to ~4 s on UNIT-004 (2026-12-16)
 
 # Periodic LCD-wake loop config. Lives in its own Firestore doc
 # (config/lcdWake) so toggling the loop on/off is a one-field write.

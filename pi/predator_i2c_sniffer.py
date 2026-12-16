@@ -91,6 +91,9 @@ class Transaction:
     is_read: bool           # True if R/W bit was 1
     ack: bool               # True if slave ACKed the address byte
     data: list[int] = field(default_factory=list)
+    # Wall clock at START. The consumer can fall seconds behind the poll loop,
+    # so "when it was dequeued" says nothing about when the bus said it.
+    at: float = field(default_factory=time.time)
 
 
 # ─── sniffer state machine ─────────────────────────────────────────────────
@@ -352,6 +355,16 @@ class PassiveI2cSniffer:
             self._gate.set()
         else:
             self._gate.clear()
+
+    def drop_backlog(self) -> int:
+        """Discard everything queued but not yet consumed; returns the count."""
+        n = 0
+        while True:
+            try:
+                self._queue.get_nowait()
+                n += 1
+            except queue.Empty:
+                return n
 
     def stop(self) -> None:
         h = self._handle

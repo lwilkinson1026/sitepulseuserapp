@@ -117,16 +117,46 @@ class LcdWake(unittest.TestCase):
         p.now = 1_000_000.0 - 5
         self.assertIsNone(lcd_state.read())
 
-    def test_noisy_frames_do_not_decide(self):
-        d, l = [0] * 18, [0] * 7 + [1] + [0] * 10
-        self.assertIs(lcd_state.verdict([l, d, l, l, l]), True)
-        self.assertIs(lcd_state.verdict([d, d, l, d, d]), False)
-        # The UNIT-004 case: two bad frames among good ones must not read dark.
-        self.assertIsNone(lcd_state.verdict([l, l, l, d, d]))
-        self.assertIsNone(lcd_state.verdict([d, d, d, d]))  # too few
-        self.assertIsNone(lcd_state.verdict([]))
-        self.assertTrue(lcd_state.panel_lit([l, d, l]))
-        self.assertFalse(lcd_state.panel_lit([]))
+    def vote(self, bits, t0=100.0, step=0.15):
+        v, out = lcd_state.Voter(), None
+        for i, bit in enumerate(bits):
+            out = v.add(bit, t0 + i * step)
+        return out
+
+    def test_noisy_samples_do_not_decide(self):
+        self.assertEqual(self.vote([1, 0, 1, 1, 1]), (100.0, True))
+        self.assertEqual(self.vote([0, 0, 1, 0, 0]), (100.0, False))
+        # Two bad samples among good ones must not read dark.
+        self.assertIsNone(self.vote([1, 1, 1, 0, 0]))
+        self.assertIsNone(self.vote([0, 0, 0, 0]))  # too few
+
+    def test_verdict_is_stamped_with_its_oldest_sample(self):
+        v = lcd_state.Voter()
+        for i in range(5):
+            v.add(0, 100.0 + i * 0.15)
+        # After a closed sampling window, old samples no longer vote.
+        for i in range(4):
+            self.assertIsNone(v.add(1, 112.0 + i * 0.15))
+        self.assertEqual(v.add(1, 112.6), (112.0, True))
+
+    def test_press_waits_for_readings_captured_after_the_last_one(self):
+        """UNIT-004 2026-12-16: supervisor pressed, then a command 2 s later
+        acted on readings from before that press and pressed again."""
+        p = self.panel(lit=False)
+        self.assertEqual(buttons.wake_lcd(None, "U", 0.4), "pressed")
+        p.reporting = False                       # publisher is behind:
+        lcd_state.write(False, at=p.now - 0.5)    # still describing the past
+        calls = []
+
+        def sleep(s):
+            p.now += s
+            calls.append(s)
+            if len(calls) == 15:
+                p.reporting = True
+                p.report()
+        buttons.time.sleep = sleep
+        self.assertEqual(buttons.wake_lcd_verified(None, "U", 0.4), "already_lit")
+        self.assertEqual((p.presses, p.lit), (1, True))
 
 
 class EngineStateFields(unittest.TestCase):
