@@ -29,18 +29,32 @@ LCD_STATE_FILE = os.path.expanduser(
 # about this file). Baseline sampling refreshes it every 15 s.
 MAX_AGE_S = 60.0
 
-# Frames that vote on "lit". The tap has bit errors, so one frame can't decide.
-VOTE_FRAMES = 3
+# The tap has bit errors, and a false "dark" costs a press that turns a lit
+# panel off. A 2-of-3 vote still did that once in UNIT-004's first 7 minutes,
+# so a verdict needs 4 of the newest 5 frames to agree. Burst windows only
+# yield 5-6 frames, so don't raise this without checking that.
+VOTE_FRAMES = 5
+VOTE_AGREE = 4
 
 _last_written: Optional[Tuple[float, bool]] = None
 _write_failed = False
 
 
 def panel_lit(frames: Sequence[Sequence[int]]) -> bool:
-    """Majority of the newest frames with reg 0x07 bit 0 (segments driven)."""
+    """Majority of `frames` with reg 0x07 bit 0 (segments driven)."""
+    return sum(f[0x07] & 0x01 for f in frames) * 2 > len(frames)
+
+
+def verdict(frames: Sequence[Sequence[int]]) -> Optional[bool]:
+    """Lit / dark by the newest VOTE_FRAMES, or None when there are too few or
+    they disagree (noise, or the panel is changing). Good enough to press on."""
     recent = frames[-VOTE_FRAMES:]
-    lit = sum(1 for f in recent if f[0x07] & 0x01)
-    return lit * 2 > len(recent)
+    lit = sum(f[0x07] & 0x01 for f in recent)
+    if lit >= VOTE_AGREE:
+        return True
+    if len(recent) - lit >= VOTE_AGREE and len(recent) == VOTE_FRAMES:
+        return False
+    return None
 
 
 def write(lit: bool, min_interval_s: float = 0.0) -> None:

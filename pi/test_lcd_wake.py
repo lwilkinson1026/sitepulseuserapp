@@ -117,10 +117,15 @@ class LcdWake(unittest.TestCase):
         p.now = 1_000_000.0 - 5
         self.assertIsNone(lcd_state.read())
 
-    def test_one_corrupt_frame_does_not_decide(self):
-        dark, lit = [0] * 18, [0] * 7 + [1] + [0] * 10
-        self.assertFalse(lcd_state.panel_lit([dark, dark, lit]))
-        self.assertTrue(lcd_state.panel_lit([lit, dark, lit]))
+    def test_noisy_frames_do_not_decide(self):
+        d, l = [0] * 18, [0] * 7 + [1] + [0] * 10
+        self.assertIs(lcd_state.verdict([l, d, l, l, l]), True)
+        self.assertIs(lcd_state.verdict([d, d, l, d, d]), False)
+        # The UNIT-004 case: two bad frames among good ones must not read dark.
+        self.assertIsNone(lcd_state.verdict([l, l, l, d, d]))
+        self.assertIsNone(lcd_state.verdict([d, d, d, d]))  # too few
+        self.assertIsNone(lcd_state.verdict([]))
+        self.assertTrue(lcd_state.panel_lit([l, d, l]))
         self.assertFalse(lcd_state.panel_lit([]))
 
 

@@ -525,9 +525,10 @@ def main() -> None:
                         stats.window_frames.append(completed)
                         # Tell the button presser what the panel is doing.
                         # Brisk while someone waits on a wake, else sparse.
-                        if len(stats.window_frames) >= lcd_state.VOTE_FRAMES:
+                        lit = lcd_state.verdict(stats.window_frames)
+                        if lit is not None:
                             lcd_state.write(
-                                lcd_state.panel_lit(stats.window_frames),
+                                lit,
                                 min_interval_s=1.0 if burst.state()[1] > 0 else 3.0,
                             )
                         if DEBUG:
@@ -602,7 +603,7 @@ def main() -> None:
                     continue
                 # A panel that stops clocking frames altogether produces
                 # nothing for the per-frame write above; record it as dark.
-                if not snap.get("lcd_lit"):
+                if not stats.window_frames:
                     lcd_state.write(False, min_interval_s=1.0)
                 publish(db, snap)
                 last_published = now
