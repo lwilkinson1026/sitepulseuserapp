@@ -31,6 +31,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { cleanEngine, cleanSnapshot, displayLit, motorView } from './unitStatus';
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -110,7 +111,6 @@ async function telemetry(unitId: string) {
   const s = snap.data() ?? null;
   const last = s?.last_update as admin.firestore.Timestamp | undefined;
   const ageSec = last ? Math.round((Date.now() - last.toMillis()) / 1000) : null;
-  if (s) delete s.raw_frame_hex; // decoder debugging noise
   return { snapshot: s, engine: engine.data() ?? null, ageSec };
 }
 
@@ -132,6 +132,7 @@ async function autoRecharge(unitId: string, engine: admin.firestore.DocumentData
     : engCfg.get('supervisor.enabled') === true;
   const lastEval = engine?.lastEvalAt as admin.firestore.Timestamp | undefined;
   return {
+    polePairs: engCfg.get('start.motorPolePairs') as unknown,
     enabled,
     source: charge.exists ? 'config/charge.enabled (app Auto Recharge toggle)' : 'config/engine.supervisor.enabled (fallback)',
     // A supervisor that is enabled but hasn't evaluated recently may be dead.
@@ -241,7 +242,7 @@ async function issue(
   const status = doc.get('status') as string;
   await audit({ tool, unitId, kind, payload, reason, commandId: ref.id, outcome: status, error: doc.get('error') ?? null });
 
-  const engine = kind.startsWith('engine.') ? (await telemetry(unitId)).engine : undefined;
+  const engine = kind.startsWith('engine.') ? cleanEngine((await telemetry(unitId)).engine) : undefined;
   return ok({
     commandId: ref.id,
     status, // 'ack' | 'failed' | 'pending' (not answered within waitSec)
@@ -312,7 +313,9 @@ function buildServer(): McpServer {
     const rows = await Promise.all(units.docs.map(async (u) => {
       const access = accessFor(policy, u.id);
       if (access === 'off') return null;
-      const { snapshot: s, engine, ageSec } = await telemetry(u.id);
+      const { snapshot, engine, ageSec } = await telemetry(u.id);
+      const s = cleanSnapshot(snapshot);
+      const recharge = await autoRecharge(u.id, engine);
       return {
         unitId: u.id,
         model: u.get('model'),
@@ -325,7 +328,8 @@ function buildServer(): McpServer {
         outputWatts: s?.output_watts ?? null,
         acOn: s?.ac_active ?? null,
         engineState: engine?.state ?? 'unknown',
-        autoRechargeEnabled: (await autoRecharge(u.id, engine)).enabled,
+        engineChargingBattery: motorView(snapshot, engine, recharge.polePairs, Date.now()).engineChargingBattery,
+        autoRechargeEnabled: recharge.enabled,
       };
     }));
     return ok({ botControlEnabled: policy.enabled, units: rows.filter(Boolean) });
@@ -333,16 +337,20 @@ function buildServer(): McpServer {
 
   server.registerTool('get_unit_status', {
     title: 'Unit status',
-    description: 'Full live telemetry for one unit: battery, output, pack voltage, motor/engine state, temperatures, telemetry age.',
+    description: 'Full live telemetry for one unit: battery, output, pack voltage, motor/engine state, temperatures, telemetry age. ' +
+      'motor.engineChargingBattery says whether the engine is charging the pack; wall_charging is only the wall charger. ' +
+      'Display readings (SoC, output, AC/DC state) are null while the display is dark.',
     inputSchema: { unitId },
     annotations: READ,
   }, guarded('get_unit_status', async ({ unitId }, policy) => {
     await requireReadable(policy, unitId);
     const t = await telemetry(unitId);
+    const { polePairs, ...recharge } = await autoRecharge(unitId, t.engine);
     return ok({ unitId, access: accessFor(policy, unitId), telemetryAgeSec: t.ageSec,
       online: t.ageSec !== null && t.ageSec <= policy.staleAfterSec,
-      autoRecharge: await autoRecharge(unitId, t.engine),
-      snapshot: t.snapshot, engine: t.engine });
+      autoRecharge: recharge,
+      motor: motorView(t.snapshot, t.engine, polePairs, Date.now()),
+      snapshot: cleanSnapshot(t.snapshot), engine: cleanEngine(t.engine) });
   }));
 
   server.registerTool('get_events', {
@@ -496,11 +504,17 @@ function buildServer(): McpServer {
 
   server.registerTool('wake_lcd', {
     title: 'Wake panel display',
-    description: 'Press the inverter\'s display button so it wakes and battery/output readings refresh.',
+    description: 'Light the inverter\'s display so battery/output readings refresh. Does nothing if it is already lit. ' +
+      'The display goes dark again after about 2 minutes; that is normal.',
     inputSchema: { unitId, reason, waitSec },
     annotations: WRITE,
   }, guarded('wake_lcd', async ({ unitId, reason, waitSec }, policy) => {
     await requireControllable(policy, unitId);
+    // The button toggles: pressing it on a lit display turns the display off.
+    // Newer Pi code checks this itself; units without it rely on this one.
+    if (displayLit((await telemetry(unitId)).snapshot)) {
+      return ok({ status: 'already_lit', note: 'The display is already lit, so the button was not pressed. Read get_unit_status.' });
+    }
     return issue('wake_lcd', unitId, 'lcd.wake', {}, reason, waitSec);
   }));
 

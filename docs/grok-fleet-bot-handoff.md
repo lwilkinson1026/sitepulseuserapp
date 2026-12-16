@@ -105,7 +105,7 @@ Engine commands also return `engineStateNow`.
 | Tool | Use it for |
 |---|---|
 | `list_units` | Fleet overview: online, telemetry age, SoC, pack volts, output, AC, engine state, the bot's access. **Start every cycle here.** |
-| `get_unit_status(unitId)` | Full snapshot, the engine state doc, and `autoRecharge` (is the unit's own supervisor charging it, and is it alive). **Call before and after any control action.** |
+| `get_unit_status(unitId)` | Full snapshot, the engine state doc, `motor` (real engine RPM, `engineChargingBattery`, charge watts), and `autoRecharge` (is the unit's own supervisor charging it, and is it alive). **Call before and after any control action.** |
 | `get_events(unitId, limit?, kinds?)` | Recent history: engine starts and stops, low SoC, overheat, motion, fuel, bot actions |
 | `get_config(unitId, name)` | `charge` (schedule), `engine` (thresholds), `sentry`, `fan`, `relays`, `camera` |
 | `get_command_result(unitId, commandId)` | Follow up on a `pending` command |
@@ -120,7 +120,7 @@ Engine commands also return `engineStateNow`.
 | `tune_charge(unitId, currentAmps)` | Changes the current of a charge loop that is already running | Only valid while `state = charging` |
 | `override_schedule(unitId, action)` | `run_now`, `stop`, or `allow_quiet_once` against the on-board scheduler | `run_now` is rate-limited |
 | `update_charge_schedule(unitId, …)` | Change windows, quiet hours, preset, enabled | Persistent. Change only on Landon's instruction. |
-| `wake_lcd(unitId)` | Presses the display button | Do this when `battery_soc` is `null` (the display sleeps and SoC goes blind) |
+| `wake_lcd(unitId)` | Lights the display; does nothing if it is already lit | Do this when `battery_soc` is `null` (the display sleeps and SoC goes blind) |
 | `toggle_ac(unitId)` | Presses the AC button, **toggling** output | `ac_active` is unreliable (see section 7). High impact: it can cut a customer's power. |
 | `set_fan(unitId, mode, speedPct?)` | Cooling fan auto or manual | Leave it on `auto` unless you're responding to overheating |
 | `arm_sentry` / `disarm_sentry` | Motion-triggered recording | |
@@ -170,7 +170,7 @@ SoC comes from two sources:
 
 1. **`battery_soc`** from the inverter display. It is accurate because the
    inverter coulomb-counts, but it is **`null` whenever the display is asleep**
-   (it sleeps after a few minutes). If `null`, call `wake_lcd` and re-read about
+   (it sleeps about 2 minutes after each wake). If `null`, call `wake_lcd` and re-read about
    10 s later.
 2. **`motor_volts`** (pack voltage). Always available while the motor controller
    is powered, but **only meaningful near full or empty.** LiFePO4 is flat in
@@ -282,6 +282,13 @@ Needs a refuel on site."*
 
 - **`battery_soc` is `null` while the display sleeps.** Wake it (`wake_lcd`);
   don't treat `null` as 0 %.
+- **The display button is a toggle.** Pressing it on a lit display turns it off.
+  `wake_lcd` checks first, so use that and never "wake" by toggling AC, which can
+  cut a customer's power.
+- **`wall_charging` is the wall charger only.** Engine charging is
+  `motor.engineChargingBattery`.
+- **`motor_electrical_rpm` is about 14x real RPM** (77,000 is a normal ~5,500).
+  Use `motor.engineRpm`.
 - **`ac_active` is not trustworthy yet.** AC read-back is unverified, and it
   reads false while charging. Don't build logic on it.
 - **Charging voltage is inflated** (section 6.2).
@@ -384,8 +391,9 @@ EVERY SWEEP
    for context) BEFORE acting. After any control action, re-check status.
 
 BATTERY RULES (15S LiFePO4)
-- If batterySocPct is null, call wake_lcd and re-read after ~10 s. Null is
-  NOT zero.
+- If batterySocPct is null, the display is dark: call wake_lcd and re-read
+  after ~10 s. Null is NOT zero. The display goes dark again after about
+  2 minutes; that is normal, so only wake it when you need a reading.
 - Pack voltage at rest: <=46.5 V critical, <=48.0 V low, 52.5 V charge
   complete, ~53.0 V full. 48.5-49.5 V is a flat plateau where voltage says
   little. While charging, voltage reads 2-3 V HIGH; never judge "full" from
@@ -404,8 +412,12 @@ BATTERY RULES (15S LiFePO4)
   is overridden by the app's Auto Recharge toggle.
 - Use charge_engine to recharge (it starts the engine itself). Use
   start_engine only if explicitly asked.
-- Do not stop a charge early without a reason (overheat, human request,
-  stuck state).
+- Do not stop a charge early unless a human asked or the unit is
+  overheating. engineChargingBattery = true means the charge is working,
+  whatever else looks odd: leave it alone. Current ramps up over about a
+  minute, so chargeRampingUp = true is normal too.
+- If the state has been "charging" for over 3 minutes and
+  engineChargingBattery is still false, escalate; do not stop it yourself.
 
 FAILURES
 - failed_did_not_catch / failed_no_catch: retry once after 5 minutes; after
@@ -423,8 +435,10 @@ FAILURES
 HARD RULES
 - A result starting with "REFUSED:" is a policy decision. Never try to work
   around it (no alternate tools, no retries in a loop). Report it.
-- stop_engine is always safe and always allowed. When in doubt about a
-  running engine that looks wrong, stop it and escalate.
+- stop_engine is always allowed, but stopping a working charge leaves the
+  customer short of battery. Odd-looking telemetry alone is not a reason to
+  stop: escalate it. Humans also start and charge units by hand, outside the
+  schedule; do not undo that.
 - Never call toggle_ac or disarm_sentry unless the human explicitly asked in
   this conversation. toggle_ac toggles (no on/off target) and AC state
   readings are unreliable; you could cut a customer's power.

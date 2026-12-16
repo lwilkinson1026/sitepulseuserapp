@@ -47,6 +47,7 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 
 import burst
+import lcd_state
 import pi_health
 from predator_decoder import (
     FrameAssembler,
@@ -343,6 +344,7 @@ def build_snapshot() -> Optional[dict]:
             "system_mode":           "unknown",
             "lcd_frame_rate_hz":     frame_rate_hz,
             "lcd_awake":             False,
+            "lcd_lit":               False,
             "bmsFaults":             [],
         }
         if _vesc is not None:
@@ -382,6 +384,11 @@ def build_snapshot() -> Optional[dict]:
     fresh = stats.lcd_is_fresh(time.monotonic())
     stats.lcd_awake = fresh
     snap["lcd_awake"] = fresh
+    # lcd_awake only means "frames are arriving", and UNIT-001's panel keeps
+    # clocking blank frames while dark. lcd_lit is whether it shows anything.
+    snap["lcd_lit"] = fresh and lcd_state.panel_lit(
+        stats.window_frames or [stats.last_raw_frame]
+    )
     if not fresh:
         for key in _LCD_DERIVED_FIELDS:
             snap[key] = None
@@ -516,6 +523,13 @@ def main() -> None:
                         stats.last_raw_frame = completed
                         stats.last_frame_at = now
                         stats.window_frames.append(completed)
+                        # Tell the button presser what the panel is doing.
+                        # Brisk while someone waits on a wake, else sparse.
+                        if len(stats.window_frames) >= lcd_state.VOTE_FRAMES:
+                            lcd_state.write(
+                                lcd_state.panel_lit(stats.window_frames),
+                                min_interval_s=1.0 if burst.state()[1] > 0 else 3.0,
+                            )
                         if DEBUG:
                             stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
                             hex_str = " ".join(f"{b:02X}" for b in completed)
@@ -586,6 +600,10 @@ def main() -> None:
                         print("[telemetry] no Predator frames and no VESC "
                               "listener — nothing to publish", flush=True)
                     continue
+                # A panel that stops clocking frames altogether produces
+                # nothing for the per-frame write above; record it as dark.
+                if not snap.get("lcd_lit"):
+                    lcd_state.write(False, min_interval_s=1.0)
                 publish(db, snap)
                 last_published = now
                 _log_warnings_once(stats.last_warnings)

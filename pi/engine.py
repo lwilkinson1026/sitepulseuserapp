@@ -315,16 +315,38 @@ def _emit_engine_edge_event(db: firestore.Client, unit_id: str, state: str) -> N
         print(f"[engine] event emit failed for {kind}: {e}", flush=True)
 
 
+# Fields that describe one engine action (a crank, a start, a charge). The doc
+# is merge-written, so without an explicit delete they outlive that action: on
+# 2026-12-15 UNIT-001 showed phase "complete", durationSec 0.68 and a day-old
+# CAN error in the middle of a healthy charge, and an AI operator read that as
+# "stuck" and kept stopping it. `reason` is absent on purpose: scheduler.py
+# owns that key in the same doc.
+_ACTION_FIELDS = (
+    "phase", "durationSec", "sequenceTotalSec", "peakCurrentAmps",
+    "lastMotorAmps", "catchSignal", "confirmedRpm", "peakRpm",
+    "rpmConfirmMin", "confirmSec", "peakVoltage", "finalVoltage",
+    "minVoltage", "lowForSec", "finalRpm", "fetTempC", "motorTempC",
+)
+
+
 def _publish_state(
     db: firestore.Client,
     unit_id: str,
     state: str,
     extra: Optional[Dict[str, Any]] = None,
+    new_action: bool = False,
 ) -> None:
+    """Merge `state` + `extra` into current/engine. `new_action=True` marks the
+    first publish of an action and drops what the previous one left behind."""
     payload: Dict[str, Any] = {
         "state": state,
         "lastChangedAt": firestore.SERVER_TIMESTAMP,
     }
+    if new_action:
+        payload.update({k: firestore.DELETE_FIELD for k in _ACTION_FIELDS})
+    if not state.startswith("failed"):
+        # An error belongs to the failure that raised it.
+        payload["error"] = firestore.DELETE_FIELD
     if extra:
         payload.update(extra)
     if state != "running" and "stopError" not in payload:
@@ -362,7 +384,8 @@ def _publish_state(
 def init_engine(db: firestore.Client, unit_id: str) -> None:
     """Publish 'idle' on listener startup so the app sees a clean state.
     Called once at boot from command_listener's background-services list."""
-    _publish_state(db, unit_id, "idle", {"bootedAt": firestore.SERVER_TIMESTAMP})
+    _publish_state(db, unit_id, "idle", {"bootedAt": firestore.SERVER_TIMESTAMP},
+                   new_action=True)
 
 
 # ─── crank loop ────────────────────────────────────────────────────────────
@@ -563,7 +586,7 @@ def handle_engine_crank(
             "maxDurationSec":       params["max_duration_sec"],
             "refreshHz":            params["refresh_hz"],
             "trigger":              "manual_crank",
-        })
+        }, new_action=True)
 
         try:
             result = _do_crank(params)
@@ -658,7 +681,7 @@ def handle_engine_start(
             "phase":                phase,
             "chokePreset":          choke_preset if choke_enabled else None,
             "currentAmpsCommanded": crank_params["current_amps"],
-        })
+        }, new_action=True)
         try:
             if choke_enabled:
                 _choke(choke_preset)
@@ -899,7 +922,8 @@ def _run_charge_loop(
             "currentAmpsCommanded": params["current_amps"],
             "voltageStop":          voltage_stop,
             "maxDurationSec":       max_dur,
-        })
+            "phase":                "charging",
+        }, new_action=True)
 
         while not _charge_abort.is_set():
             now      = time.monotonic()
@@ -1267,6 +1291,7 @@ def handle_engine_stop(
 
         _publish_state(db, unit_id, "stopping", {
             "startedAt": firestore.SERVER_TIMESTAMP,
+            "phase":     "stopping",
         })
 
         try:
@@ -1291,6 +1316,7 @@ def handle_engine_stop(
                 "stopError":    detail,
                 "stopFailedAt": firestore.SERVER_TIMESTAMP,
                 "finalRpm":     final_rpm,
+                "phase":        "stop_failed",
             })
             print(f"[engine.stop] FAILED: {detail}", flush=True)
             raise RuntimeError(f"engine.stop: {detail}")
@@ -1299,6 +1325,7 @@ def handle_engine_stop(
             "stoppedAt": firestore.SERVER_TIMESTAMP,
             "finalRpm":  final_rpm if final_rpm is not None else "unknown",
             "trigger":   "manual_stop",
+            "phase":     firestore.DELETE_FIELD,
         })
         print(f"[engine] stop complete: final_rpm={final_rpm}", flush=True)
     finally:
