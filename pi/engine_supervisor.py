@@ -850,8 +850,9 @@ class EngineSupervisor:
         return n
 
     def _pre_wake_lcd(self) -> None:
-        """Press the Predator LCD wake button right before reading telemetry,
-        so battery_soc and time_to_empty are guaranteed fresh.
+        """Light the Predator LCD if it is dark, right before reading
+        telemetry, so battery_soc and time_to_empty are fresh. The button
+        toggles, so wake_lcd() leaves a lit panel alone.
 
         Best-effort. If the button presser or any dependency fails (e.g.
         tests on a Mac without hardware), swallow and move on — the periodic lcd-wake

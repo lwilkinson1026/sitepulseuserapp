@@ -12,6 +12,11 @@ Channels (BCM numbering, header pin in brackets):
   lcd   GPIO 24 (18)   Predator LCD wake button    env SITEPULSE_BTN_LCD_PIN
   ac    GPIO 16 (36)   Predator AC output toggle   env SITEPULSE_BTN_AC_PIN
 
+The LCD button is a TOGGLE: pressing it while the panel is lit turns the panel
+off (see lcd_state.py for the measurement). So wake_lcd() asks the publisher
+what the panel is doing and presses only when it is dark, and the command path
+then checks that it lit, retrying if it didn't.
+
 A press is: drive high, hold, drive low. Hold time is clamped to
 [0.05, 2.0] s exactly as the servo version was, so config/lcdWake and the
 command payloads keep their meaning. Proven on UNIT-001 2026-09-15: a 0.4 s
@@ -21,7 +26,7 @@ Exposed handlers (imported lazily by command_listener.py). Same names and
 signatures as the servo version, so nothing upstream had to change:
     handle_lcd_wake(db, unit_id, payload)
     handle_ac_toggle(db, unit_id, payload)
-    wake_lcd(db, unit_id, press_duration_s=None, burst_publish=False)
+    wake_lcd(db, unit_id, press_duration_s=None)
     press_ac(db, unit_id, press_duration_s=None)
 
 Lifecycle:
@@ -51,6 +56,7 @@ from typing import Any, Dict, Optional
 from firebase_admin import firestore
 
 import burst
+import lcd_state
 
 
 CHIP = 0
@@ -63,6 +69,13 @@ CHANNELS: Dict[str, int] = {
     "lcd": int(os.environ.get("SITEPULSE_BTN_LCD_PIN", "24")),
     "ac":  int(os.environ.get("SITEPULSE_BTN_AC_PIN", "16")),
 }
+
+# LCD wake verification. After a press the panel lights within ~3 s.
+LCD_WAKE_ATTEMPTS = 3
+LCD_SETTLE_S      = 1.5   # ignore readings this soon after a press
+LCD_READING_WAIT_S = 8.0  # two burst windows plus the settle time
+LCD_FRESH_S       = 6.0   # command path: how recent a reading must be. A burst
+                          # verdict spans up to ~4 s on UNIT-004 (2026-12-16)
 
 # Periodic LCD-wake loop config. Lives in its own Firestore doc
 # (config/lcdWake) so toggling the loop on/off is a one-field write.
@@ -81,6 +94,7 @@ _claimed: Dict[str, int] = {}
 _lock = threading.Lock()          # serialises presses across threads
 _stop = threading.Event()
 _last_press: Dict[str, Dict[str, Any]] = {}
+_wake_lock = threading.Lock()     # one LCD wake (check, press, verify) at a time
 
 
 def _ensure_initialized() -> None:
@@ -127,7 +141,9 @@ def _press(name: str, hold_s: float) -> float:
         finally:
             _lgpio.gpio_write(_h, pin, 0)
         held = time.monotonic() - t0
-        _last_press[name] = {"holdSec": round(held, 3), "monotonic": t0}
+        _last_press[name] = {
+            "holdSec": round(held, 3), "monotonic": t0, "releasedAt": time.time(),
+        }
     return held
 
 
@@ -203,28 +219,36 @@ def _load_lcd_wake_config(db: firestore.Client, unit_id: str) -> Dict[str, Any]:
     return base
 
 
-def wake_lcd(
-    db: firestore.Client,
-    unit_id: str,
-    press_duration_s: Optional[float] = None,
-    burst_publish: bool = False,
-) -> None:
-    """Press and release the LCD-wake button.
+def _settled_reading(max_age_s: float = lcd_state.MAX_AGE_S) -> Optional[bool]:
+    """Panel lit / dark, or None when the latest reading is too old or was
+    taken before the last press (either button lights the panel) settled."""
+    reading = lcd_state.read()
+    if reading is None:
+        return None
+    at, lit = reading
+    if time.time() - at > max_age_s:
+        return None
+    released = max((p["releasedAt"] for p in _last_press.values()), default=0.0)
+    return lit if at >= released + LCD_SETTLE_S else None
 
-    Used by the periodic loop, the `lcd.wake` command, and the engine
-    supervisor's pre-read wake. `press_duration_s` is clamped to
-    [0.05, 2.0]; None falls back to config/lcdWake.pressDurationSec.
 
-    `burst_publish` asks the telemetry publisher to raise its cadence for a
-    short window (see burst.py). It defaults to False and MUST stay that way
-    for the unattended loop: a burst on every periodic wake would blow the
-    Firestore free-tier write budget. Bursting is for presses a human is
-    actually waiting on.
-    """
-    if burst_publish:
-        # Signalled before the press so the publisher's first fast tick lands
-        # while the panel is lighting up.
-        burst.request(f"lcd.wake {unit_id}")
+def _wait_for_panel(want_lit: bool) -> Optional[bool]:
+    """Poll up to LCD_READING_WAIT_S. With want_lit, hold out for a lit reading
+    and otherwise return the last one seen; without it, take the first."""
+    deadline = time.monotonic() + LCD_READING_WAIT_S
+    last: Optional[bool] = None
+    while True:
+        now_lit = _settled_reading(LCD_FRESH_S)
+        if now_lit is not None:
+            last = now_lit
+            if now_lit or not want_lit:
+                return now_lit
+        if time.monotonic() >= deadline:
+            return last
+        time.sleep(0.2)
+
+
+def _press_lcd(db: firestore.Client, unit_id: str, press_duration_s: Optional[float]) -> None:
     if press_duration_s is None:
         press_duration_s = float(
             _load_lcd_wake_config(db, unit_id).get("pressDurationSec", LCD_WAKE_DEFAULT_PRESS_S)
@@ -233,18 +257,85 @@ def wake_lcd(
     _mirror(db, unit_id, "lcd", held)
 
 
+def wake_lcd(
+    db: firestore.Client,
+    unit_id: str,
+    press_duration_s: Optional[float] = None,
+) -> str:
+    """Light the panel if it is dark: one press, unverified.
+
+    For the unattended callers (periodic loop, engine supervisor), which come
+    round again anyway. `press_duration_s` is clamped to [0.05, 2.0]; None
+    falls back to config/lcdWake.pressDurationSec.
+
+    No burst here, and it must stay that way: a burst on every periodic wake
+    would blow the Firestore free-tier write budget.
+
+    Returns "already_lit", "pressed", or "skipped" (another wake is running, or
+    nothing has been seen of the panel since the last press).
+    """
+    if not _wake_lock.acquire(blocking=False):
+        return "skipped"
+    try:
+        lit = _settled_reading()
+        if lit:
+            return "already_lit"
+        # A reading that merely predates the last press means "wait for the
+        # next one". No reading at all means the publisher doesn't report the
+        # panel, so press blind as we always did.
+        if lit is None and lcd_state.read() is not None:
+            return "skipped"
+        _press_lcd(db, unit_id, press_duration_s)
+        return "pressed"
+    finally:
+        _wake_lock.release()
+
+
+def wake_lcd_verified(
+    db: firestore.Client,
+    unit_id: str,
+    press_duration_s: Optional[float] = None,
+) -> str:
+    """Light the panel and confirm it, for a caller who is waiting on it.
+
+    Returns "already_lit", "lit", or "unverified" (pressed, but the publisher
+    isn't reporting the panel). Raises RuntimeError if the panel is still dark
+    after LCD_WAKE_ATTEMPTS presses, so the command is acked as failed.
+    """
+    with _wake_lock:
+        # Signalled first so the publisher's readings are brisk throughout.
+        burst.request(f"lcd.wake {unit_id}")
+        if _wait_for_panel(want_lit=False):
+            print("[buttons] lcd.wake: already lit, not pressing", flush=True)
+            return "already_lit"
+        for attempt in range(1, LCD_WAKE_ATTEMPTS + 1):
+            _press_lcd(db, unit_id, press_duration_s)
+            lit = _wait_for_panel(want_lit=True)
+            if lit:
+                print(f"[buttons] lcd.wake: lit on press {attempt}", flush=True)
+                return "lit"
+            if lit is None:
+                # Can't see the panel: another press could turn it back off.
+                print("[buttons] lcd.wake: pressed, no panel reading to verify", flush=True)
+                return "unverified"
+            print(f"[buttons] lcd.wake: still dark after press {attempt}", flush=True)
+    raise RuntimeError(
+        f"lcd.wake: panel still dark after {LCD_WAKE_ATTEMPTS} presses"
+    )
+
+
 def handle_lcd_wake(db: firestore.Client, unit_id: str, payload: Dict[str, Any]) -> None:
     """payload = {} or {pressDurationSec: 0.4}. Command path only: a person
-    tapped Wake LCD and is watching for the readout, so burst."""
+    tapped Wake LCD and is watching for the readout."""
     dur = payload.get("pressDurationSec")
-    wake_lcd(db, unit_id, float(dur) if dur is not None else None, burst_publish=True)
+    wake_lcd_verified(db, unit_id, float(dur) if dur is not None else None)
 
 
 _lcd_wake_thread: Optional[threading.Thread] = None
 
 
 def _lcd_wake_loop(db: firestore.Client, unit_id: str) -> None:
-    """Periodically press the LCD wake button. Re-reads config every pass so
+    """Periodically light the panel if it is dark. Re-reads config every pass so
     toggling `enabled` or `intervalSec` takes effect within ~10 s."""
     last_wake = 0.0
     while not _stop.is_set():

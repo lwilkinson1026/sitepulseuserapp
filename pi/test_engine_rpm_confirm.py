@@ -98,7 +98,7 @@ class StartSequence(unittest.TestCase):
              mock.patch.object(engine, "_wait_for_rpm_confirm",
                                return_value=confirm_result) as wait, \
              mock.patch.object(engine, "_publish_state",
-                               side_effect=lambda db, u, s, extra=None: states.append((s, extra or {}))), \
+                               side_effect=lambda db, u, s, extra=None, new_action=False: states.append((s, extra or {}))), \
              mock.patch.object(engine, "_set_spark_safely",
                                side_effect=lambda db, u, ch, mode: spark.append(mode)), \
              mock.patch.object(engine.time, "sleep"):
@@ -138,7 +138,7 @@ class StopSequence(unittest.TestCase):
                                return_value=dict(engine.DEFAULT_STOP_CONFIG)), \
              mock.patch.object(engine, "_wait_for_rpm_idle", return_value=final_rpm), \
              mock.patch.object(engine, "_publish_state",
-                               side_effect=lambda db, u, s, extra=None: states.append((s, extra or {}))), \
+                               side_effect=lambda db, u, s, extra=None, new_action=False: states.append((s, extra or {}))), \
              mock.patch.object(engine, "_set_spark_safely",
                                side_effect=lambda db, u, ch, mode: spark.append(mode)):
             engine.handle_engine_stop(None, "UNIT-TEST", {})
@@ -168,7 +168,7 @@ class StopSequence(unittest.TestCase):
                                return_value=dict(engine.DEFAULT_STOP_CONFIG)), \
              mock.patch.object(engine, "_wait_for_rpm_idle", return_value=76_248), \
              mock.patch.object(engine, "_publish_state",
-                               side_effect=lambda db, u, s, extra=None: states.append((s, extra or {}))), \
+                               side_effect=lambda db, u, s, extra=None, new_action=False: states.append((s, extra or {}))), \
              mock.patch.object(engine, "_set_spark_safely"):
             with self.assertRaises(RuntimeError):
                 engine.handle_engine_stop(None, "UNIT-TEST", {})

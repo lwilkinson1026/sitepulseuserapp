@@ -47,6 +47,7 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 
 import burst
+import lcd_state
 import pi_health
 from predator_decoder import (
     FrameAssembler,
@@ -103,6 +104,9 @@ LASTSEEN_INTERVAL_S = float(os.environ.get("SITEPULSE_LASTSEEN_INTERVAL", "300")
 # runway had already gone steady. 3 s buys roughly half again as many votes for
 # ~20% duty instead of 13%, which is noise next to the 99% this replaced.
 SAMPLE_WINDOW_S    = float(os.environ.get("SITEPULSE_SAMPLE_WINDOW", "3.0"))
+
+# Readings older than this when we get to them are dropped, not decoded.
+MAX_BACKLOG_S      = 1.5
 
 WATCH_ADDRESS      = int(os.environ.get("SITEPULSE_PREDATOR_ADDR", "0x3E"), 0)
 PUBLISH_RAW        = os.environ.get("SITEPULSE_PREDATOR_PUBLISH_RAW") == "1"
@@ -343,6 +347,7 @@ def build_snapshot() -> Optional[dict]:
             "system_mode":           "unknown",
             "lcd_frame_rate_hz":     frame_rate_hz,
             "lcd_awake":             False,
+            "lcd_lit":               False,
             "bmsFaults":             [],
         }
         if _vesc is not None:
@@ -382,6 +387,11 @@ def build_snapshot() -> Optional[dict]:
     fresh = stats.lcd_is_fresh(time.monotonic())
     stats.lcd_awake = fresh
     snap["lcd_awake"] = fresh
+    # lcd_awake only means "frames are arriving", and UNIT-001's panel keeps
+    # clocking blank frames while dark. lcd_lit is whether it shows anything.
+    snap["lcd_lit"] = fresh and lcd_state.panel_lit(
+        stats.window_frames or [stats.last_raw_frame]
+    )
     if not fresh:
         for key in _LCD_DERIVED_FIELDS:
             snap[key] = None
@@ -494,6 +504,9 @@ def main() -> None:
     # after startup has something to say instead of a guaranteed null cycle.
     sampling = True
 
+    panel_voter = lcd_state.Voter()
+    last_backlog_log = float("-inf")
+
     # Wake at least once a second regardless of publish cadence. When the
     # panel is dark no transactions arrive, so this timeout is the only thing
     # driving the loop — if it equalled PUBLISH_INTERVAL_S, ordinary jitter
@@ -505,11 +518,31 @@ def main() -> None:
         for txn in sniff.transactions(timeout_s=_tick_s):
             now = time.monotonic()
 
+            # The poll loop can outrun this one (they share the interpreter),
+            # most of all in a burst, where the tap never closes. Skip to the
+            # present rather than publish a panel from seconds ago.
+            if txn is not None and time.time() - txn.at > MAX_BACKLOG_S:
+                dropped = sniff.drop_backlog()
+                if now - last_backlog_log > 60:
+                    last_backlog_log = now
+                    print(f"[predator] {time.time() - txn.at:.1f}s behind the bus, "
+                          f"dropped {dropped} transactions", flush=True)
+                txn = None
+
             # Process whatever transactions arrived since the last loop.
             if txn is not None and txn.address == WATCH_ADDRESS and txn.ack and len(txn.data) == 3:
                 # Predator BMS writes 3-byte commands: [0x80, reg, val].
                 if txn.data[0] == 0x80:
                     reg, val = txn.data[1], txn.data[2]
+                    # Tell the button presser what the panel is doing. Brisk
+                    # while someone waits on a wake, else sparse.
+                    verdict = panel_voter.add(val, txn.at) if reg == 0x07 else None
+                    if verdict is not None:
+                        lcd_state.write(
+                            verdict[1],
+                            min_interval_s=1.0 if burst.state()[1] > 0 else 3.0,
+                            at=verdict[0],
+                        )
                     completed = assembler.feed(reg, val)
                     if completed is not None:
                         stats.frames_decoded += 1
@@ -586,6 +619,11 @@ def main() -> None:
                         print("[telemetry] no Predator frames and no VESC "
                               "listener — nothing to publish", flush=True)
                     continue
+                # A panel that stops clocking frames altogether produces
+                # nothing for the per-frame write above; record it as dark.
+                if not stats.window_frames:
+                    lcd_state.write(False, min_interval_s=1.0,
+                                    at=time.time() - min(interval, SAMPLE_WINDOW_S))
                 publish(db, snap)
                 last_published = now
                 _log_warnings_once(stats.last_warnings)

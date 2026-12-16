@@ -87,6 +87,8 @@ export interface TelemetrySnapshot {
 
   // Diagnostics
   lcd_frame_rate_hz?: number;      // observed I²C frame rate
+  lcd_awake?: boolean;             // frames arriving; NOT whether the panel is lit
+  lcd_lit?: boolean;               // panel is showing something (absent on older Pi code)
   raw_frame_hex?: string;          // 18-byte hex dump, for ongoing decoder dev
 
   // VESC motor controller telemetry (phase G.1). All optional because the
