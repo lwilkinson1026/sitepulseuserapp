@@ -79,6 +79,16 @@ manual control.
 
 Events go to `units/{u}/events` so the app's existing event feed shows
 auto-actions alongside user-initiated ones.
+
+Manual run (`engine.run`)
+-------------------------
+The app's "start engine" tap issues one command, `engine.run`, handled by
+handle_engine_run() below. It runs the SAME start → charge cycle as an
+auto-start (crank retries, chained charge, false-catch recovery), just
+triggered by a person instead of a threshold. It ignores `enabled`, quiet
+hours and the SoC thresholds, because someone asked for it explicitly. Once
+the engine is charging, the normal rules apply again: with the supervisor
+enabled it auto-stops at socStop like any other run.
 """
 
 from __future__ import annotations
@@ -212,6 +222,9 @@ class EngineSupervisor:
         # every time a fresh (non-retry) auto-start fires from idle.
         self._auto_start_at: Optional[float] = None   # monotonic, last attempt
         self._retries_used: int = 0
+        # Held for the whole of a manual engine.run so two taps can't start
+        # two overlapping start cycles.
+        self._run_lock = threading.Lock()
         self._last_retry_guard_warn_at: float = float("-inf")
         # Track whether we've emitted the "enabled" / "disabled" log line
         # so we don't spam on every tick.
@@ -368,7 +381,7 @@ class EngineSupervisor:
 
     def _auto_start_cycle(
         self,
-        soc: int,
+        soc: Optional[int],
         soc_source: str,
         ttempty: Optional[int],
         reason: str,
@@ -379,8 +392,9 @@ class EngineSupervisor:
         engine.charge (async). Single-action with a chained charge so we're
         not waiting an entire tick interval to begin loading the engine.
 
-        `reason` is one of: critical_soc, low_soc, load_aware, or
-        retry_after_bog. Goes into the event feed so the user can see why
+        `reason` is one of: critical_soc, low_soc, load_aware,
+        retry_after_bog, or manual (engine.run, where `soc` may be None
+        because a manual run does not need a charge reading to proceed). Goes into the event feed so the user can see why
         each auto-start fired. `is_retry` keeps the cycle's retry budget
         instead of resetting it.
         """
@@ -395,9 +409,11 @@ class EngineSupervisor:
             self._retries_used = 0
 
         msg_runway = f", runway={ttempty}m" if ttempty is not None else ""
+        soc_txt = f"{soc}% via {soc_source}" if soc is not None else "unknown"
         self._log_event(
             "engine.auto_start",
-            f"Auto-starting engine (soc={soc}% via {soc_source}{msg_runway}, reason={reason})",
+            f"{'Starting' if reason == 'manual' else 'Auto-starting'} engine "
+            f"(soc={soc_txt}{msg_runway}, reason={reason})",
             "info",
             {
                 "soc":        soc,
@@ -454,6 +470,23 @@ class EngineSupervisor:
                 )
                 if self._stop_event.wait(retry_delay):
                     return
+                # If the state moved while we waited, something else acted on
+                # the engine (most likely someone pressed Stop). Re-cranking
+                # now would start an engine a person just told to stay off.
+                state_now = self._read_engine_state()
+                if state_now != state:
+                    self._log_event(
+                        "engine.auto_start_retry_cancelled",
+                        f"Not re-cranking: engine state changed from {state} to "
+                        f"{state_now!r} during the retry delay",
+                        "info",
+                        {"from": state, "to": state_now, "attempt": attempt, "reason": reason},
+                    )
+                    print(
+                        f"[supervisor] retry cancelled: state {state} → {state_now!r}",
+                        flush=True,
+                    )
+                    return
                 continue
 
             # start macro publishes the failure state itself; we just log
@@ -479,7 +512,7 @@ class EngineSupervisor:
             handle_engine_charge(self.db, self.unit_id, {})
             self._log_event(
                 "engine.auto_charge",
-                f"Auto-charging after start (soc={soc}%, target voltageStop={self._load_voltage_stop():.1f}V)",
+                f"Charging after start (soc={soc_txt}, target voltageStop={self._load_voltage_stop():.1f}V)",
                 "info",
                 {"soc": soc, "voltageStop": self._load_voltage_stop()},
             )
@@ -561,6 +594,53 @@ class EngineSupervisor:
             is_retry=True,
         )
         return True
+
+    def run_now(self) -> None:
+        """Manual "start and charge" — the body of the engine.run command.
+
+        Runs synchronously on the command's worker thread and raises on any
+        outcome other than "engine is now running/charging", so the command
+        is acked as failed and the app can say why.
+        """
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("engine.run: already in progress")
+        try:
+            cfg = self._load_supervisor_config()
+            state, telem = self._read_engine_telemetry()
+
+            if state in ("starting", "cranking", "stopping"):
+                raise RuntimeError(f"engine.run: engine is {state}; try again shortly")
+            if state == "charging":
+                return  # already doing exactly what was asked
+
+            self._voltage_fallback = bool(cfg.get("voltageFallbackEnabled", False))
+            soc, soc_source = self._resolve_soc(telem)
+
+            if state == "running":
+                # Running but unloaded (e.g. a bench start): just load it.
+                from engine import handle_engine_charge
+
+                self._last_action_at = time.monotonic()
+                handle_engine_charge(self.db, self.unit_id, {})
+                self._log_event(
+                    "engine.manual_charge",
+                    "Charging an already-running engine (manual run)",
+                    "info",
+                    {"soc": soc, "socSource": soc_source},
+                )
+                return
+
+            # idle, unknown, or a failed_* state the person is retrying.
+            self._auto_start_cycle(
+                soc, soc_source or "unavailable", telem.get("ttempty"), "manual", cfg,
+            )
+            end_state = self._read_engine_state()
+            if end_state not in ("running", "charging"):
+                raise RuntimeError(
+                    f"engine.run: engine did not start (state={end_state})"
+                )
+        finally:
+            self._run_lock.release()
 
     def _auto_charge(self, soc: int, soc_source: str) -> None:
         """Engine is already running unloaded → load it."""
@@ -918,3 +998,16 @@ def stop_supervisor() -> None:
     global _supervisor
     if _supervisor is not None:
         _supervisor.stop()
+
+
+def handle_engine_run(db: firestore.Client, unit_id: str, payload: Dict[str, Any]) -> None:
+    """`engine.run` command: start the engine and begin charging, as one step.
+
+    Uses the live supervisor instance when there is one, so the start shares
+    its cooldown and false-catch bookkeeping (a manual run that fires and dies
+    gets the same re-crank an auto-start would, and the supervisor does not
+    race it with a start of its own). Falls back to a throwaway instance if
+    the supervisor thread was never started. No payload options.
+    """
+    sup = _supervisor if _supervisor is not None else EngineSupervisor(db, unit_id)
+    sup.run_now()

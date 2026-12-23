@@ -113,6 +113,10 @@ HANDLERS: Dict[str, Handler] = {
     "engine.charge":     _lazy("engine",  "handle_engine_charge",       "engine.charge"),
     "engine.charge.tune": _lazy("engine", "handle_engine_charge_tune",  "engine.charge.tune"),
     "engine.stop":       _lazy("engine",  "handle_engine_stop",         "engine.stop"),
+    # Start + charge as one step (the app's "start engine" tap). Runs the
+    # supervisor's own start cycle so crank retries and the chained charge
+    # behave exactly as they do for an auto-start.
+    "engine.run":        _lazy("engine_supervisor", "handle_engine_run", "engine.run"),
     # Legacy / phase 1 — already-shipped outlet relays
     "outlet.toggle":     _not_implemented("outlet.toggle"),
     "theft.arm":         _not_implemented("theft.arm"),

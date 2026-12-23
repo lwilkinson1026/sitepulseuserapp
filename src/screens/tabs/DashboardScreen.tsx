@@ -1,19 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, Screen, SecondaryCTA, UnitHero, UnitSwitcher } from '../../components';
+import { AutoRechargeToggle, BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, Screen, SecondaryCTA, UnitHero, UnitSwitcher } from '../../components';
 import type { HeroEngineState, HeroLinkState } from '../../components/UnitHero';
 import { useUnitTelemetry } from '../../hooks/useUnitTelemetry';
 import { useUnitDoc } from '../../hooks/useUnitDoc';
 import { useAuth } from '../../hooks/AuthContext';
-import type { EngineState } from '../../firebase/types';
+import type { ChargeConfig, EngineState } from '../../firebase/types';
+import { useOptimistic } from '../../hooks/useOptimistic';
 import {
   chargeEngine,
   crankEngine,
+  runEngine,
   startEngine,
   stopEngine,
   toggleAc,
   tuneCharge,
+  updateChargeConfig,
   wakeLcd,
+  watchCommand,
 } from '../../firebase/commands';
 import { confirm } from '../../lib/confirm';
 import { colors, fonts, hairline, spacing, tracking, typeScale } from '../../theme';
@@ -91,7 +95,7 @@ export function DashboardScreen() {
   const { loading, snapshot, staleness, error } = useUnitTelemetry(unitId);
   // Subscribe to the Pi-published engine runtime state so we can flip the
   // charging-input tile on only when the regen loop is actively running.
-  // Same doc the ScheduleScreen reads — the Pi merges scheduler and runtime
+  // The Pi merges scheduler and runtime
   // fields together, so this read may contain both shapes.
   const engineState = useUnitDoc<EngineState>(unitId, 'current', 'engine');
   const { user } = useAuth();
@@ -268,18 +272,73 @@ export function DashboardScreen() {
   };
 
   // ── Unit hero (tap the engine bay / outlet end on the picture) ──────────
-  // "Start with auto charge" is two Pi commands today: engine.start, then
-  // engine.charge once the engine reports running. The app chains them here.
-  // That chain lives in this browser tab, so if the tab closes between the
-  // two steps the engine idles without charging until someone taps Charge or
-  // Stop. A single Pi-side "run" command should replace this before the
-  // control is opened to every user, which is why it sits behind ADMIN_MODE
-  // (the same gate as the Start / Charge / Stop buttons below). Without the
-  // flag the engine pill is a status readout only.
-  //
-  // Note: the Schedule tab's engine.override run_now is NOT usable for this.
-  // pi/scheduler.py only records a decision; nothing starts the engine on it.
-  const chargeAfterStart = useRef(false);
+  // The engine tap sends ONE command, engine.run. The Pi runs the whole
+  // start-then-charge cycle itself (pi/engine_supervisor.py), so nothing
+  // depends on this page staying open. The command's result is watched so a
+  // failure is shown here instead of the tap appearing to do nothing. A unit
+  // whose Pi code predates engine.run acks it as an unknown command kind.
+  const [heroNotice, setHeroNotice] = useState<string | null>(null);
+  const stopWatchingRun = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopWatchingRun.current?.(), []);
+  useEffect(() => {
+    // A different unit's failure message must not follow the user around.
+    setHeroNotice(null);
+    stopWatchingRun.current?.();
+    stopWatchingRun.current = null;
+  }, [unitId]);
+
+  // ── Auto recharge (the supervisor's master switch, config/charge.enabled) ──
+  const chargeConfig = useUnitDoc<ChargeConfig>(unitId, 'config', 'charge');
+  const [autoRecharge, setAutoRechargeOptimistic] = useOptimistic(
+    chargeConfig.data?.enabled ?? false,
+  );
+  const quietRaw = chargeConfig.data?.quietHours;
+  const quietHours =
+    quietRaw && quietRaw.start && quietRaw.end && quietRaw.start !== quietRaw.end
+      ? quietRaw
+      : null;
+
+  const onAutoRechargeChange = async (next: boolean) => {
+    if (!user || !unitId) return;
+    if (!next) {
+      const ok = await confirm({
+        title: 'Turn auto recharge off?',
+        message:
+          'The engine will no longer start by itself when the battery runs low. ' +
+          'The unit will shut down when the battery is empty unless someone starts the engine.',
+        confirmLabel: 'Turn off',
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    setAutoRechargeOptimistic(next);
+    try {
+      await updateChargeConfig(unitId, user.uid, { enabled: next });
+    } catch (e) {
+      console.warn('[dashboard] updateChargeConfig failed', e);
+    }
+  };
+
+  const onClearQuietHours = async () => {
+    if (!user || !unitId) return;
+    const ok = await confirm({
+      title: 'Remove quiet hours?',
+      message:
+        'The engine will be allowed to start at any time of day or night when the battery is low.',
+      confirmLabel: 'Remove',
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      // Equal start and end is how the Pi reads "no quiet hours".
+      await updateChargeConfig(unitId, user.uid, {
+        quietHours: { start: '00:00', end: '00:00' },
+      });
+    } catch (e) {
+      console.warn('[dashboard] clear quiet hours failed', e);
+    }
+  };
+
   const [heroEngineBusy, setHeroEngineBusy] = useState(false);
   const heroEngineRaw = engineState.data?.state;
   const heroEngine: HeroEngineState =
@@ -305,18 +364,6 @@ export function DashboardScreen() {
               ? 'Engine fault'
               : null;
 
-  useEffect(() => {
-    if (!chargeAfterStart.current || !user || !unitId) return;
-    if (heroEngineRaw === 'running') {
-      chargeAfterStart.current = false;
-      chargeEngine(unitId, user.uid).catch((e) =>
-        console.warn('[dashboard] chargeEngine after start failed', e),
-      );
-    } else if (heroEngine === 'fault') {
-      chargeAfterStart.current = false;
-    }
-  }, [heroEngineRaw, heroEngine, user, unitId]);
-
   const onHeroEnginePress = async () => {
     if (!user || !unitId || heroEngineBusy) return;
     const stopping = heroEngine === 'running' || heroEngine === 'starting';
@@ -331,29 +378,45 @@ export function DashboardScreen() {
         : {
             title: 'Start engine?',
             message:
-              'Starts the engine and begins charging the battery once it is ' +
-              'running. Keep this page open until charging begins, and make ' +
-              'sure the area around the unit is clear.',
+              'Starts the engine and begins charging the battery. Make sure the ' +
+              'area around the unit is clear.',
             confirmLabel: 'Start',
             destructive: true,
           },
     );
     if (!ok) return;
     setHeroEngineBusy(true);
+    setHeroNotice(null);
+    stopWatchingRun.current?.();
+    stopWatchingRun.current = null;
     try {
       if (stopping) {
-        chargeAfterStart.current = false;
         await stopEngine(unitId, user.uid);
       } else {
-        chargeAfterStart.current = true;
-        await startEngine(unitId, user.uid);
+        const commandId = await runEngine(unitId, user.uid);
+        stopWatchingRun.current = watchCommand(unitId, commandId, (result) => {
+          stopWatchingRun.current = null;
+          if (result.ok) return;
+          const err = result.error ?? '';
+          // A failed start already shows as the red engine fault strip
+          // (driven by current/engine), so don't say it twice.
+          if (err.includes('did not start')) return;
+          setHeroNotice(
+            err.includes('unknown command kind')
+              ? 'This unit needs a software update before it can be started from here'
+              : err === 'timeout'
+                ? 'No response from the unit  ·  it may be offline'
+                : `Start failed  ·  ${err}`,
+          );
+        });
       }
     } catch (e) {
-      chargeAfterStart.current = false;
       console.warn('[dashboard] hero engine command failed', e);
+      setHeroNotice('Could not send the command  ·  check your connection');
     } finally {
-      // Same lock-outs as the admin buttons: start can take ~10 s, stop ~18 s.
-      setTimeout(() => setHeroEngineBusy(false), stopping ? 18000 : 10000);
+      // A start can run to three cranks with rests between (about 45 s);
+      // a stop waits up to 15 s for the engine to spin down.
+      setTimeout(() => setHeroEngineBusy(false), stopping ? 18000 : 15000);
     }
   };
 
@@ -568,10 +631,19 @@ export function DashboardScreen() {
           engineFault={heroEngineFault}
           acOn={snapshot.lcd_lit === false ? null : snapshot.ac_active}
           link={heroLink}
-          onEnginePress={ADMIN_MODE ? onHeroEnginePress : undefined}
+          notice={heroNotice}
+          onEnginePress={onHeroEnginePress}
           onAcPress={onHeroAcPress}
           engineBusy={heroEngineBusy || !user}
           acBusy={acBusy || !user}
+        />
+
+        <AutoRechargeToggle
+          enabled={autoRecharge}
+          onChange={onAutoRechargeChange}
+          disabled={!user || chargeConfig.loading}
+          quietHours={quietHours}
+          onClearQuietHours={onClearQuietHours}
         />
 
         <CornerBrackets style={styles.hero}>
@@ -677,11 +749,6 @@ export function DashboardScreen() {
             label={wakeBusy ? 'Waking…' : 'Wake LCD'}
             onPress={onWakePress}
             disabled={wakeBusy || !user}
-          />
-          <SecondaryCTA
-            label={acBusy ? 'Pressing…' : 'Aux'}
-            onPress={onAcPress}
-            disabled={acBusy || !user}
           />
         </View>
 

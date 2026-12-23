@@ -181,7 +181,11 @@ export type CommandKind =
   | 'engine.charge'
   // Live tune of an already-running charge loop (phase G.4.1)
   | 'engine.charge.tune'
-  | 'engine.stop';
+  | 'engine.stop'
+  // Start + charge as one step, run by the supervisor's own start cycle.
+  // This is what the dashboard's engine tap sends. Needs Pi code that has
+  // the engine.run handler; older units ack it as an unknown command kind.
+  | 'engine.run';
 
 export type CommandStatus = 'pending' | 'ack' | 'failed';
 

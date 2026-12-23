@@ -2,7 +2,7 @@
 //
 // Shows the enclosure with three live areas, in the spirit of the Tesla and
 // Starlink apps:
-//   ENGINE   (engine bay)  tap to start / stop (status only when no handler is passed)
+//   ENGINE   (engine bay)  tap to start (with charge) / stop
 //   AC       (outlet end)  tap to press the AC outlet button
 //   STARLINK (top window)  status only
 //
@@ -37,6 +37,8 @@ type UnitHeroProps = {
   engine: HeroEngineState;
   /** Short fault headline, shown when engine === 'fault'. */
   engineFault?: string | null;
+  /** One-off message about the last command (e.g. a start that failed). */
+  notice?: string | null;
   /** null = unknown (display asleep / no telemetry). */
   acOn: boolean | null;
   link: HeroLinkState;
@@ -277,6 +279,7 @@ function Pill({
 export function UnitHero({
   engine,
   engineFault,
+  notice,
   acOn,
   link,
   onEnginePress,
@@ -410,6 +413,12 @@ export function UnitHero({
         ) : null}
       </View>
 
+      {notice ? (
+        <View style={[styles.fault, { borderColor: colors.warning }]}>
+          <View style={[styles.pillDot, { backgroundColor: colors.warning }]} />
+          <Text style={[styles.faultText, { color: colors.warning }]}>{notice.toUpperCase()}</Text>
+        </View>
+      ) : null}
       {engine === 'fault' && engineFault ? (
         <View style={styles.fault}>
           <View style={[styles.pillDot, { backgroundColor: colors.danger }]} />
