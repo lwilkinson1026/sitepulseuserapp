@@ -5,12 +5,13 @@ import type { HeroEngineState, HeroLinkState } from '../../components/UnitHero';
 import { useUnitTelemetry } from '../../hooks/useUnitTelemetry';
 import { useUnitDoc } from '../../hooks/useUnitDoc';
 import { useAuth } from '../../hooks/AuthContext';
-import type { AcCutoffState, ChargeConfig, EngineState } from '../../firebase/types';
+import type { AcCutoffState, ChargeConfig, EngineState, SpeedTestState } from '../../firebase/types';
 import { useOptimistic } from '../../hooks/useOptimistic';
 import {
   chargeEngine,
   crankEngine,
   runEngine,
+  runSpeedTest,
   startEngine,
   stopEngine,
   toggleAc,
@@ -300,6 +301,7 @@ export function DashboardScreen() {
   // The unit switches its own AC off at 10 % battery and back on at 20 %
   // (pi/ac_guard.py). When that is why AC is off, say so.
   const acCutoff = useUnitDoc<AcCutoffState>(unitId, 'current', 'acCutoff');
+  const speedTest = useUnitDoc<SpeedTestState>(unitId, 'current', 'speedtest');
   const acCutoffActive = acCutoff.data?.active === true;
 
   // ── Auto recharge (the supervisor's master switch, config/charge.enabled) ──
@@ -435,6 +437,49 @@ export function DashboardScreen() {
       : snapshot.lcd_lit === false
         ? null
         : snapshot.ac_active;
+
+  // Speed test, started from the Starlink pill. The Pi takes about ten
+  // seconds; `speedBusy` covers the gap before its "running" state arrives
+  // and is cleared when the command is acked or fails.
+  const [speedBusy, setSpeedBusy] = useState(false);
+  const speedRunning = speedBusy || speedTest.data?.state === 'running';
+  const onSpeedTestPress = async () => {
+    if (!user || !unitId || speedRunning) return;
+    const ok = await confirm({
+      title: 'Run a speed test?',
+      message:
+        'The unit will measure its download and upload speed through Starlink. ' +
+        'It takes about ten seconds and uses up to about 150 MB of plan data.',
+      confirmLabel: 'Run test',
+    });
+    if (!ok) return;
+    setSpeedBusy(true);
+    setHeroNotice(null);
+    try {
+      const commandId = await runSpeedTest(unitId, user.uid);
+      watchCommand(
+        unitId,
+        commandId,
+        (result) => {
+          setSpeedBusy(false);
+          if (result.ok) return;
+          const err = result.error ?? '';
+          setHeroNotice(
+            err.includes('unknown command kind')
+              ? 'This unit needs a software update before it can run a speed test'
+              : err === 'timeout'
+                ? 'No response from the unit  ·  it may be offline'
+                : `Speed test failed  ·  ${err}`,
+          );
+        },
+        45_000,
+      );
+    } catch (e) {
+      console.warn('[dashboard] speed test command failed', e);
+      setSpeedBusy(false);
+      setHeroNotice('Could not send the command  ·  check your connection');
+    }
+  };
 
   const onHeroAcPress = async () => {
     // Turning AC off drops whatever the customer has plugged in, so that
@@ -637,8 +682,22 @@ export function DashboardScreen() {
     staleness === 'fresh'
       ? dishWeak ? 'weak' : 'online'
       : staleness === 'stale' ? 'weak' : 'offline';
-  const heroLinkDetail =
-    staleness === 'fresh' && dishLatency !== null ? `${fmt(dishLatency, 0)} ms` : null;
+  // Last finished speed test, shown on the pill for ten minutes and in the
+  // Starlink tile for as long as it exists.
+  const speedDone = speedTest.data?.state === 'done' ? speedTest.data : null;
+  const speedAgeMin = speedDone?.finishedAt
+    ? Math.max(0, Math.round((Date.now() - speedDone.finishedAt.toMillis()) / 60000))
+    : null;
+  const speedText = speedDone
+    ? `↓ ${fmt(speedDone.downMbps, 0)}  ↑ ${fmt(speedDone.upMbps, 0)} Mbps`
+    : null;
+  const heroLinkDetail = speedRunning
+    ? 'Testing…'
+    : speedText && speedAgeMin !== null && speedAgeMin < 10
+      ? speedText
+      : staleness === 'fresh' && dishLatency !== null
+        ? `${fmt(dishLatency, 0)} ms`
+        : null;
 
   const chargeAmps = showChargeTile
     ? Math.abs(snapshot.motor_amps_in as number)
@@ -672,6 +731,8 @@ export function DashboardScreen() {
           acOn={acOn}
           link={heroLink}
           linkDetail={heroLinkDetail}
+          onLinkPress={staleness === 'offline' ? undefined : onSpeedTestPress}
+          linkBusy={speedRunning || !user}
           notice={
             heroNotice ??
             (acCutoffActive ? 'AC off to protect the battery  ·  back on at 20%' : null)
@@ -722,7 +783,7 @@ export function DashboardScreen() {
           </Text>
         </View>
 
-        {dishOk && (
+        {(dishOk || speedDone) && (
           <View style={styles.metricGroup}>
             <Eyebrow parts={['Starlink', 'LIVE']} />
             <View style={styles.metricRow}>
@@ -735,8 +796,21 @@ export function DashboardScreen() {
                 ? `  ·  ${fmt(snapshot.starlink_obstructed * 100, 1)}% obstructed`
                 : ''}
             </Text>
+            {dishOk && (
+              <Text style={styles.metricSub}>
+                Traffic now  ↓ {fmtBps(snapshot.starlink_down_bps)}  ·  ↑ {fmtBps(snapshot.starlink_up_bps)}
+              </Text>
+            )}
             <Text style={styles.metricSub}>
-              Traffic now  ↓ {fmtBps(snapshot.starlink_down_bps)}  ·  ↑ {fmtBps(snapshot.starlink_up_bps)}
+              {speedRunning
+                ? 'Speed test running…'
+                : speedText
+                  ? `Speed test  ${speedText}${
+                      speedAgeMin === null ? '' : speedAgeMin < 1 ? '  ·  just now'
+                        : speedAgeMin < 90 ? `  ·  ${speedAgeMin} min ago`
+                        : `  ·  ${Math.round(speedAgeMin / 60)} h ago`
+                    }`
+                  : 'Tap the Starlink label on the unit to run a speed test'}
             </Text>
           </View>
         )}

@@ -204,7 +204,10 @@ export type CommandKind =
   // Start + charge as one step, run by the supervisor's own start cycle.
   // This is what the dashboard's engine tap sends. Needs Pi code that has
   // the engine.run handler; older units ack it as an unknown command kind.
-  | 'engine.run';
+  | 'engine.run'
+  // On-demand speed test from the Pi through Starlink. Uses plan data, so
+  // only ever sent by a person. Result lands in current/speedtest.
+  | 'starlink.speedtest';
 
 export type CommandStatus = 'pending' | 'ack' | 'failed';
 
@@ -440,6 +443,18 @@ export interface RelaysState {
 // units/{unitId}/current/acCutoff — written by pi/ac_guard.py. `active` means
 // the unit itself switched AC off to protect the battery reserve and will
 // switch it back on when the battery recovers.
+// units/{unitId}/current/speedtest — written by pi/speedtest.py.
+export interface SpeedTestState {
+  state?: 'running' | 'done' | 'failed';
+  downMbps?: number | null;
+  upMbps?: number | null;
+  bytesDown?: number;
+  bytesUp?: number;
+  error?: string;
+  startedAt?: Timestamp;
+  finishedAt?: Timestamp;
+}
+
 export interface AcCutoffState {
   active?: boolean;
   cutAt?: Timestamp;

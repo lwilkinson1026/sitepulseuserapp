@@ -216,6 +216,13 @@ export function stopEngine(unitId: string, uid: string) {
 // the outcome once. Returns an unsubscribe for early teardown. `error` is the
 // Pi's own message when it acked the command as failed; 'timeout' means no
 // ack arrived, which usually means the unit is offline.
+// ── Starlink speed test ─────────────────────────────────────────────────
+// The Pi pushes data through the link for about ten seconds and writes the
+// result to current/speedtest. Uses plan data (typically 50-150 MB).
+export function runSpeedTest(unitId: string, uid: string) {
+  return issueCommand(unitId, uid, 'starlink.speedtest', {});
+}
+
 export function watchCommand(
   unitId: string,
   commandId: string,
