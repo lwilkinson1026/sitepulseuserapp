@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, Screen, SecondaryCTA, UnitSwitcher } from '../../components';
+import { BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, Screen, SecondaryCTA, UnitHero, UnitSwitcher } from '../../components';
+import type { HeroEngineState, HeroLinkState } from '../../components/UnitHero';
 import { useUnitTelemetry } from '../../hooks/useUnitTelemetry';
 import { useUnitDoc } from '../../hooks/useUnitDoc';
 import { useAuth } from '../../hooks/AuthContext';
@@ -266,6 +267,111 @@ export function DashboardScreen() {
     }
   };
 
+  // ── Unit hero (tap the engine bay / outlet end on the picture) ──────────
+  // "Start with auto charge" is two Pi commands today: engine.start, then
+  // engine.charge once the engine reports running. The app chains them here.
+  // That chain lives in this browser tab, so if the tab closes between the
+  // two steps the engine idles without charging until someone taps Charge or
+  // Stop. A single Pi-side "run" command should replace this before the
+  // control is opened to every user, which is why it sits behind ADMIN_MODE
+  // (the same gate as the Start / Charge / Stop buttons below). Without the
+  // flag the engine pill is a status readout only.
+  //
+  // Note: the Schedule tab's engine.override run_now is NOT usable for this.
+  // pi/scheduler.py only records a decision; nothing starts the engine on it.
+  const chargeAfterStart = useRef(false);
+  const [heroEngineBusy, setHeroEngineBusy] = useState(false);
+  const heroEngineRaw = engineState.data?.state;
+  const heroEngine: HeroEngineState =
+    heroEngineRaw === 'running' || heroEngineRaw === 'charging'
+      ? 'running'
+      : heroEngineRaw === 'starting' || heroEngineRaw === 'cranking'
+        ? 'starting'
+        : heroEngineRaw === 'stopping'
+          ? 'stopping'
+          : heroEngineRaw && heroEngineRaw.startsWith('failed_')
+            ? 'fault'
+            : 'off';
+  const heroEngineFault =
+    heroEngineRaw === 'failed_engine_bogged'
+      ? 'Engine bogged and stopped  ·  check fuel'
+      : heroEngineRaw === 'failed_overtemp'
+        ? 'Engine stopped  ·  over temperature'
+        : heroEngineRaw === 'failed_did_not_catch' || heroEngineRaw === 'failed_timeout'
+          ? 'Engine did not start  ·  check fuel'
+          : heroEngineRaw === 'failed_low_voltage' || heroEngineRaw === 'failed_no_load'
+            ? 'Engine ran but did not charge'
+            : heroEngine === 'fault'
+              ? 'Engine fault'
+              : null;
+
+  useEffect(() => {
+    if (!chargeAfterStart.current || !user || !unitId) return;
+    if (heroEngineRaw === 'running') {
+      chargeAfterStart.current = false;
+      chargeEngine(unitId, user.uid).catch((e) =>
+        console.warn('[dashboard] chargeEngine after start failed', e),
+      );
+    } else if (heroEngine === 'fault') {
+      chargeAfterStart.current = false;
+    }
+  }, [heroEngineRaw, heroEngine, user, unitId]);
+
+  const onHeroEnginePress = async () => {
+    if (!user || !unitId || heroEngineBusy) return;
+    const stopping = heroEngine === 'running' || heroEngine === 'starting';
+    const ok = await confirm(
+      stopping
+        ? {
+            title: 'Stop engine?',
+            message: 'Ends the current charge run and shuts the engine down.',
+            confirmLabel: 'Stop',
+            destructive: true,
+          }
+        : {
+            title: 'Start engine?',
+            message:
+              'Starts the engine and begins charging the battery once it is ' +
+              'running. Keep this page open until charging begins, and make ' +
+              'sure the area around the unit is clear.',
+            confirmLabel: 'Start',
+            destructive: true,
+          },
+    );
+    if (!ok) return;
+    setHeroEngineBusy(true);
+    try {
+      if (stopping) {
+        chargeAfterStart.current = false;
+        await stopEngine(unitId, user.uid);
+      } else {
+        chargeAfterStart.current = true;
+        await startEngine(unitId, user.uid);
+      }
+    } catch (e) {
+      chargeAfterStart.current = false;
+      console.warn('[dashboard] hero engine command failed', e);
+    } finally {
+      // Same lock-outs as the admin buttons: start can take ~10 s, stop ~18 s.
+      setTimeout(() => setHeroEngineBusy(false), stopping ? 18000 : 10000);
+    }
+  };
+
+  const onHeroAcPress = async () => {
+    // Turning AC off drops whatever the customer has plugged in, so that
+    // direction asks first. Turning it on does not.
+    if (snapshot?.ac_active) {
+      const ok = await confirm({
+        title: 'Turn AC outlets off?',
+        message: 'Anything plugged into the unit will lose power.',
+        confirmLabel: 'Turn off',
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    await onAcPress();
+  };
+
   // Unit resolution comes first, and each outcome gets its own state. Without
   // these, a null unitId falls through to "NO TELEMETRY YET" below, which
   // blames the generator for what is really "we don't know which generator
@@ -427,6 +533,11 @@ export function DashboardScreen() {
           ? 'throttled earlier since boot'
           : `load ${snapshot.pi_load_1min?.toFixed(2) ?? '—'}`;
 
+  // Units reach the cloud over Starlink, so telemetry freshness is the best
+  // link signal available until the Pi publishes dish status and speed.
+  const heroLink: HeroLinkState =
+    staleness === 'fresh' ? 'online' : staleness === 'stale' ? 'weak' : 'offline';
+
   const chargeAmps = showChargeTile
     ? Math.abs(snapshot.motor_amps_in as number)
     : null;
@@ -451,6 +562,17 @@ export function DashboardScreen() {
         <UnitSwitcher />
         <FuelAlertBanner unitId={unitId} />
         <BillingAlertBanner unitId={unitId} />
+
+        <UnitHero
+          engine={heroEngine}
+          engineFault={heroEngineFault}
+          acOn={snapshot.lcd_lit === false ? null : snapshot.ac_active}
+          link={heroLink}
+          onEnginePress={ADMIN_MODE ? onHeroEnginePress : undefined}
+          onAcPress={onHeroAcPress}
+          engineBusy={heroEngineBusy || !user}
+          acBusy={acBusy || !user}
+        />
 
         <CornerBrackets style={styles.hero}>
           <View style={styles.heroInner}>

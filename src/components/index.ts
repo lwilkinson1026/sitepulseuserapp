@@ -10,3 +10,4 @@ export { EnginePanel } from './EnginePanel';
 export { FuelAlertBanner } from './FuelAlertBanner';
 export { BillingPanel, BillingAlertBanner } from './BillingPanel';
 export { UnitSwitcher } from './UnitSwitcher';
+export { UnitHero } from './UnitHero';
