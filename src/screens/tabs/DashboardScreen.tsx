@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { AutoRechargeToggle, BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, FuelTank, Screen, SecondaryCTA, UnitHero, UnitSwitcher } from '../../components';
+import { AutoRechargeToggle, BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, FuelCostLine, FuelTank, Screen, SecondaryCTA, UnitHero, UnitSwitcher } from '../../components';
 import type { HeroEngineState, HeroLinkState } from '../../components/UnitHero';
 import { useUnitTelemetry } from '../../hooks/useUnitTelemetry';
 import { useUnitDoc } from '../../hooks/useUnitDoc';
@@ -783,6 +783,7 @@ export function DashboardScreen() {
             {snapshot.dc_active ? 'DC ●' : 'DC ○'}  ·  {acOn ? 'AC ●' : 'AC ○'}
             {acOn && typeof snapshot.ac_watts === 'number' ? `  ~${fmt(snapshot.ac_watts, 0)} W` : ''}
           </Text>
+          <FuelCostLine unitId={unitId} watts={snapshot.output_watts} />
         </View>
 
         {(dishOk || speedDone) && (
