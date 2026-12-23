@@ -93,11 +93,28 @@ function gal(v: number): string {
   return Number.isInteger(v) ? String(v) : v.toFixed(1);
 }
 
-function runway(days: number | null): string | null {
-  if (days === null || !isFinite(days)) return null;
-  if (days < 1) return `~${Math.max(1, Math.round(days * 24))} hr of fuel`;
-  if (days > 60) return '60+ days of fuel';
-  return `~${days.toFixed(days < 10 ? 1 : 0)} days of fuel`;
+// When the tank is expected to run dry, from this unit's own recent usage:
+// its average engine hours per day (trailing 30 days) at its burn rate.
+function emptyEstimate(
+  projectedEmptyMs: number | null,
+  runwayDays: number | null,
+  dailyRuntimeHours: number,
+): { when: string; basis: string } | null {
+  if (projectedEmptyMs === null || runwayDays === null || !isFinite(runwayDays)) return null;
+  const basis =
+    dailyRuntimeHours >= 0.05
+      ? `At this unit's usage  ·  engine ~${dailyRuntimeHours.toFixed(dailyRuntimeHours < 10 ? 1 : 0)} hr a day`
+      : '';
+  if (runwayDays > 120) return { when: 'Empty in 4+ months', basis };
+  const d = new Date(projectedEmptyMs);
+  if (runwayDays < 1) {
+    const hrs = Math.max(1, Math.round(runwayDays * 24));
+    const at = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    return { when: `Empty in ~${hrs} hr  ·  around ${at}`, basis };
+  }
+  const days = Math.round(runwayDays);
+  const on = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  return { when: `Empty in ~${days} ${days === 1 ? 'day' : 'days'}  ·  around ${on}`, basis };
 }
 
 function Btn({
@@ -214,6 +231,9 @@ export function FuelTank({ unitId, disabled }: FuelTankProps) {
   const unknown = level === null && !editing;
   const low = !editing && (model.alert === 'low' || model.alert === 'empty');
   const stale = !editing && model.alert === 'stale';
+  const estimate = emptyEstimate(model.projectedEmptyMs, model.runwayDays, model.dailyRuntimeHours);
+  const basis = !editing && !unknown && !stale && model.alert !== 'empty' ? estimate?.basis : '';
+
   const status = editing
     ? 'Not saved yet'
     : unknown
@@ -222,7 +242,7 @@ export function FuelTank({ unitId, disabled }: FuelTankProps) {
         ? 'Level unknown  ·  set what is in the tank'
         : model.alert === 'empty'
           ? 'Estimated empty'
-          : runway(model.runwayDays) ?? (model.engineRunning ? 'Engine running' : 'Estimated from engine run time');
+          : estimate?.when ?? 'No recent engine use  ·  no empty date yet';
 
   return (
     <View style={styles.wrap}>
@@ -276,6 +296,7 @@ export function FuelTank({ unitId, disabled }: FuelTankProps) {
             {unknown ? `of ${gal(tank)} gal` : `${Math.round(pct * 100)}% of ${gal(tank)} gal`}
           </Text>
           <Text style={[styles.status, low || stale ? styles.statusWarn : null]}>{status}</Text>
+          {basis ? <Text style={styles.hint}>{basis}</Text> : null}
 
           <View style={styles.btnRow}>
             <Btn label="−" accessibilityLabel="One gallon less" onPress={() => step(-1)} disabled={!canEdit} />
