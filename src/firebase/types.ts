@@ -77,6 +77,17 @@ export interface TelemetrySnapshot {
   ac_on_source?: 'watts' | 'held' | 'lcd' | 'none';
   ac_watts?: number | null;        // estimated AC share of output_watts
   ac_baseline_watts?: number | null;
+  // Starlink dish status, read by the Pi from the dish on its LAN. Absent on
+  // a Pi older than 2026-12-23. starlink_ok false = the dish did not answer
+  // the Pi recently (the readings are then null).
+  starlink_ok?: boolean;
+  starlink_latency_ms?: number | null;   // median over ~5 min
+  starlink_drop_rate?: number | null;    // 0..1, mean over ~5 min
+  starlink_down_bps?: number | null;     // traffic right now, not capacity
+  starlink_up_bps?: number | null;
+  starlink_obstructed?: number | null;   // 0..1 share of time obstructed
+  starlink_alerts?: number | null;
+  starlink_uptime_s?: number | null;
   output_mode: 'AC' | 'DC' | 'AC+DC' | 'off';
   output_watts: number | null;     // current draw in watts (null if any digit unmapped, and
                                    // always null while charging: the WATTS legend is unlit)
@@ -193,7 +204,10 @@ export type CommandKind =
   // Start + charge as one step, run by the supervisor's own start cycle.
   // This is what the dashboard's engine tap sends. Needs Pi code that has
   // the engine.run handler; older units ack it as an unknown command kind.
-  | 'engine.run';
+  | 'engine.run'
+  // On-demand speed test from the Pi through Starlink. Uses plan data, so
+  // only ever sent by a person. Result lands in current/speedtest.
+  | 'starlink.speedtest';
 
 export type CommandStatus = 'pending' | 'ack' | 'failed';
 
@@ -429,6 +443,18 @@ export interface RelaysState {
 // units/{unitId}/current/acCutoff — written by pi/ac_guard.py. `active` means
 // the unit itself switched AC off to protect the battery reserve and will
 // switch it back on when the battery recovers.
+// units/{unitId}/current/speedtest — written by pi/speedtest.py.
+export interface SpeedTestState {
+  state?: 'running' | 'done' | 'failed';
+  downMbps?: number | null;
+  upMbps?: number | null;
+  bytesDown?: number;
+  bytesUp?: number;
+  error?: string;
+  startedAt?: Timestamp;
+  finishedAt?: Timestamp;
+}
+
 export interface AcCutoffState {
   active?: boolean;
   cutAt?: Timestamp;

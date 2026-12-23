@@ -50,6 +50,7 @@ import ac_estimator
 import burst
 import lcd_state
 import pi_health
+import starlink
 from predator_decoder import (
     FrameAssembler,
     decode_frame,
@@ -513,6 +514,12 @@ def main() -> None:
     last_published = 0.0
     _overheat = pi_health.OverheatWatcher(db, UNIT_ID)
 
+    # Dish status (latency, drops, obstruction, traffic). Polled on its own
+    # thread so an absent or slow dish cannot delay a publish.
+    _starlink = starlink.StarlinkPoller() if starlink.ENABLED else None
+    if _starlink is not None:
+        _starlink.start()
+
     # Seeded from whatever is already on disk so a publisher restart part-way
     # through somebody else's burst doesn't read as a fresh press.
     _burst_token, _ = burst.state()
@@ -623,6 +630,10 @@ def main() -> None:
                     # reading that stays meaningful when every peripheral has
                     # gone quiet, which is exactly when you want it.
                     snap.update(health)
+                    # Same reasoning for the dish: it reports regardless of
+                    # what the Predator panel is doing.
+                    if _starlink is not None:
+                        snap.update(_starlink.snapshot())
                     # Watch for a SUSTAINED crossing and emit an event the
                     # notifier can act on. Publishing the temperature only
                     # helps someone who is already looking; a unit in the

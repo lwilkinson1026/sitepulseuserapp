@@ -5,12 +5,13 @@ import type { HeroEngineState, HeroLinkState } from '../../components/UnitHero';
 import { useUnitTelemetry } from '../../hooks/useUnitTelemetry';
 import { useUnitDoc } from '../../hooks/useUnitDoc';
 import { useAuth } from '../../hooks/AuthContext';
-import type { AcCutoffState, ChargeConfig, EngineState } from '../../firebase/types';
+import type { AcCutoffState, ChargeConfig, EngineState, SpeedTestState } from '../../firebase/types';
 import { useOptimistic } from '../../hooks/useOptimistic';
 import {
   chargeEngine,
   crankEngine,
   runEngine,
+  runSpeedTest,
   startEngine,
   stopEngine,
   toggleAc,
@@ -53,6 +54,16 @@ const STALENESS_LABEL: Record<string, string> = {
   offline: 'OFFLINE',
   unknown: '—',
 };
+
+// Starlink reads as weak at or above these (5-minute figures from the Pi).
+const LINK_WEAK_DROP_RATE = 0.05;
+const LINK_WEAK_LATENCY_MS = 150;
+
+function fmtBps(bps: number | undefined | null): string {
+  if (typeof bps !== 'number' || !isFinite(bps)) return '—';
+  if (bps >= 1e6) return `${(bps / 1e6).toFixed(1)} Mbps`;
+  return `${Math.round(bps / 1e3)} kbps`;
+}
 
 function fmt(value: number | undefined | null, digits = 1): string {
   if (value === null || value === undefined || Number.isNaN(value)) return '—';
@@ -290,6 +301,7 @@ export function DashboardScreen() {
   // The unit switches its own AC off at 10 % battery and back on at 20 %
   // (pi/ac_guard.py). When that is why AC is off, say so.
   const acCutoff = useUnitDoc<AcCutoffState>(unitId, 'current', 'acCutoff');
+  const speedTest = useUnitDoc<SpeedTestState>(unitId, 'current', 'speedtest');
   const acCutoffActive = acCutoff.data?.active === true;
 
   // ── Auto recharge (the supervisor's master switch, config/charge.enabled) ──
@@ -425,6 +437,49 @@ export function DashboardScreen() {
       : snapshot.lcd_lit === false
         ? null
         : snapshot.ac_active;
+
+  // Speed test, started from the Starlink pill. The Pi takes about ten
+  // seconds; `speedBusy` covers the gap before its "running" state arrives
+  // and is cleared when the command is acked or fails.
+  const [speedBusy, setSpeedBusy] = useState(false);
+  const speedRunning = speedBusy || speedTest.data?.state === 'running';
+  const onSpeedTestPress = async () => {
+    if (!user || !unitId || speedRunning) return;
+    const ok = await confirm({
+      title: 'Run a speed test?',
+      message:
+        'The unit will measure its download and upload speed through Starlink. ' +
+        'It takes about ten seconds and uses up to about 150 MB of plan data.',
+      confirmLabel: 'Run test',
+    });
+    if (!ok) return;
+    setSpeedBusy(true);
+    setHeroNotice(null);
+    try {
+      const commandId = await runSpeedTest(unitId, user.uid);
+      watchCommand(
+        unitId,
+        commandId,
+        (result) => {
+          setSpeedBusy(false);
+          if (result.ok) return;
+          const err = result.error ?? '';
+          setHeroNotice(
+            err.includes('unknown command kind')
+              ? 'This unit needs a software update before it can run a speed test'
+              : err === 'timeout'
+                ? 'No response from the unit  ·  it may be offline'
+                : `Speed test failed  ·  ${err}`,
+          );
+        },
+        45_000,
+      );
+    } catch (e) {
+      console.warn('[dashboard] speed test command failed', e);
+      setSpeedBusy(false);
+      setHeroNotice('Could not send the command  ·  check your connection');
+    }
+  };
 
   const onHeroAcPress = async () => {
     // Turning AC off drops whatever the customer has plugged in, so that
@@ -613,10 +668,36 @@ export function DashboardScreen() {
           ? 'throttled earlier since boot'
           : `load ${snapshot.pi_load_1min?.toFixed(2) ?? '—'}`;
 
-  // Units reach the cloud over Starlink, so telemetry freshness is the best
-  // link signal available until the Pi publishes dish status and speed.
+  // Units reach the cloud over Starlink, so telemetry freshness says whether
+  // the link is up at all. While it is, the dish's own figures (published by
+  // a current Pi) say how good it is: sustained packet loss or high latency
+  // reads as weak. Throughput is not used: it is traffic, not capacity.
+  const dishOk = snapshot.starlink_ok === true;
+  const dishLatency = dishOk ? snapshot.starlink_latency_ms ?? null : null;
+  const dishDrop = dishOk ? snapshot.starlink_drop_rate ?? null : null;
+  const dishWeak =
+    (dishDrop !== null && dishDrop >= LINK_WEAK_DROP_RATE) ||
+    (dishLatency !== null && dishLatency >= LINK_WEAK_LATENCY_MS);
   const heroLink: HeroLinkState =
-    staleness === 'fresh' ? 'online' : staleness === 'stale' ? 'weak' : 'offline';
+    staleness === 'fresh'
+      ? dishWeak ? 'weak' : 'online'
+      : staleness === 'stale' ? 'weak' : 'offline';
+  // Last finished speed test, shown on the pill for ten minutes and in the
+  // Starlink tile for as long as it exists.
+  const speedDone = speedTest.data?.state === 'done' ? speedTest.data : null;
+  const speedAgeMin = speedDone?.finishedAt
+    ? Math.max(0, Math.round((Date.now() - speedDone.finishedAt.toMillis()) / 60000))
+    : null;
+  const speedText = speedDone
+    ? `↓ ${fmt(speedDone.downMbps, 0)}  ↑ ${fmt(speedDone.upMbps, 0)} Mbps`
+    : null;
+  const heroLinkDetail = speedRunning
+    ? 'Testing…'
+    : speedText && speedAgeMin !== null && speedAgeMin < 10
+      ? speedText
+      : staleness === 'fresh' && dishLatency !== null
+        ? `${fmt(dishLatency, 0)} ms`
+        : null;
 
   const chargeAmps = showChargeTile
     ? Math.abs(snapshot.motor_amps_in as number)
@@ -649,6 +730,9 @@ export function DashboardScreen() {
           engineLabel={heroEngineLabel}
           acOn={acOn}
           link={heroLink}
+          linkDetail={heroLinkDetail}
+          onLinkPress={staleness === 'offline' ? undefined : onSpeedTestPress}
+          linkBusy={speedRunning || !user}
           notice={
             heroNotice ??
             (acCutoffActive ? 'AC off to protect the battery  ·  back on at 20%' : null)
@@ -698,6 +782,38 @@ export function DashboardScreen() {
             {acOn && typeof snapshot.ac_watts === 'number' ? `  ~${fmt(snapshot.ac_watts, 0)} W` : ''}
           </Text>
         </View>
+
+        {(dishOk || speedDone) && (
+          <View style={styles.metricGroup}>
+            <Eyebrow parts={['Starlink', 'LIVE']} />
+            <View style={styles.metricRow}>
+              <Text style={styles.metricBig}>{fmt(dishLatency, 0)}</Text>
+              <Text style={styles.metricUnit}>ms</Text>
+            </View>
+            <Text style={styles.metricSub}>
+              {dishDrop !== null ? `${fmt(dishDrop * 100, 1)}% dropped` : 'drops —'}
+              {typeof snapshot.starlink_obstructed === 'number'
+                ? `  ·  ${fmt(snapshot.starlink_obstructed * 100, 1)}% obstructed`
+                : ''}
+            </Text>
+            {dishOk && (
+              <Text style={styles.metricSub}>
+                Traffic now  ↓ {fmtBps(snapshot.starlink_down_bps)}  ·  ↑ {fmtBps(snapshot.starlink_up_bps)}
+              </Text>
+            )}
+            <Text style={styles.metricSub}>
+              {speedRunning
+                ? 'Speed test running…'
+                : speedText
+                  ? `Speed test  ${speedText}${
+                      speedAgeMin === null ? '' : speedAgeMin < 1 ? '  ·  just now'
+                        : speedAgeMin < 90 ? `  ·  ${speedAgeMin} min ago`
+                        : `  ·  ${Math.round(speedAgeMin / 60)} h ago`
+                    }`
+                  : 'Tap the Starlink label on the unit to run a speed test'}
+            </Text>
+          </View>
+        )}
 
         {showChargeTile && (
           <View style={styles.metricGroup}>

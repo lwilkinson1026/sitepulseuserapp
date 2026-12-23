@@ -117,6 +117,8 @@ HANDLERS: Dict[str, Handler] = {
     # supervisor's own start cycle so crank retries and the chained charge
     # behave exactly as they do for an auto-start.
     "engine.run":        _lazy("engine_supervisor", "handle_engine_run", "engine.run"),
+    # On-demand internet speed test through the Starlink link (uses data).
+    "starlink.speedtest": _lazy("speedtest", "handle_speedtest", "starlink.speedtest"),
     # Legacy / phase 1 — already-shipped outlet relays
     "outlet.toggle":     _not_implemented("outlet.toggle"),
     "theft.arm":         _not_implemented("theft.arm"),
