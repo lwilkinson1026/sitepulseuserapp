@@ -14,11 +14,10 @@ Every SITEPULSE_SCHEDULER_INTERVAL seconds (default 30):
      fan-out treat those as physical runtime).
   5. Write `units/{UNIT_ID}/current/engine` so the app can render.
 
-Quiet-hours behavior matches the locked-in plan: when SoC drops to
-`socCritical` inside quiet hours and `allowQuietOverride` is false, we
-emit a one-per-30min `soc.critical` event. The push-fanout function
-sends a notification the user can tap to issue a one-shot quiet override
-via the `engine.override` command with action='allow_quiet_once'.
+Quiet hours were removed on 2026-12-23. The evaluator no longer blocks on
+them and the "blocked by quiet hours" `soc.critical` alert is no longer
+emitted. `allow_quiet_once` is still accepted so an old client does not get
+an error, but it has nothing left to override.
 
 Manual overrides:
   - `engine.override` `{action: 'run_now'}`    → desired='run' next cycle
@@ -154,20 +153,9 @@ def _evaluate(
     soc_critical          = float(config.get("socCritical", 12))
     soc_start             = float(config.get("socStart", 25))
     soc_stop              = float(config.get("socStop", 85))
-    allow_quiet_override  = bool(config.get("allowQuietOverride", False))
-
-    quiet = config.get("quietHours") or {}
-    in_quiet = False
-    if quiet.get("start") and quiet.get("end"):
-        try:
-            in_quiet = _in_window(
-                now, _parse_hhmm(quiet["start"]), _parse_hhmm(quiet["end"])
-            )
-        except Exception:
-            in_quiet = False
-
-    if in_quiet and not allow_quiet_override:
-        return ("idle", "quiet_hours")
+    # Quiet hours were removed on 2026-12-23: auto recharge is simply on or
+    # off. config.quietHours / allowQuietOverride may still be stored on older
+    # units and are ignored here, as they are in engine_supervisor.py.
 
     today = _weekday(now)
     in_window = False
@@ -402,14 +390,6 @@ def start_scheduler(db: firestore.Client, unit_id: str) -> threading.Thread:
                     elif _override_action == "stop":
                         desired, reason = ("idle", "manual_override")
                         _override_action = None
-
-                # Critical-SoC alert — only when quiet hours are blocking the run.
-                if (
-                    soc is not None
-                    and soc <= float(config.get("socCritical", 12))
-                    and reason == "quiet_hours"
-                ):
-                    _emit_critical_event(db, unit_id, soc)
 
                 # Drive the engine on state transitions.
                 if desired != _prior_desired:

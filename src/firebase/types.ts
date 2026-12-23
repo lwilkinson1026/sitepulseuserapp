@@ -300,7 +300,7 @@ export interface ChargeConfig {
   socStart: number;                // legacy — supervisor uses voltageStart
   socStop: number;                 // legacy — supervisor uses voltageStop
   socCritical: number;             // legacy — supervisor uses voltageCritical
-  quietHours: { start: string; end: string };
+  quietHours: { start: string; end: string };  // ignored by the Pi since 2026-12-23
   allowQuietOverride: boolean;     // if true, critical SoC overrides quiet hrs
 }
 
@@ -336,15 +336,17 @@ export interface EngineSupervisorConfig {
 
   tickIntervalSec: number;
   actionCooldownSec: number;
-  respectQuietHours: boolean;
+  respectQuietHours: boolean;      // ignored: quiet hours were removed 2026-12-23
 
   // Cold-start crank retry. A cold engine typically needs two cranks to
   // fire; the Pi re-cranks after a failed_no_catch instead of leaving the
   // failed state for manual review. crankRetryMax = EXTRA attempts after
   // the first. bogRetryWindowSec covers the "fired briefly then died"
   // case (failed_engine_bogged shortly after auto-start).
-  crankRetryMax?: number;
-  crankRetryDelaySec?: number;
+  crankRetryMax?: number;          // no longer read by the Pi (see crankAttempts)
+  crankRetryDelaySec?: number;     // no longer read by the Pi (see crankRetryGapSec)
+  crankAttempts?: number;          // TOTAL cranks per start cycle (Pi default 5)
+  crankRetryGapSec?: number;       // pause between cranks (Pi default 5)
   bogRetryWindowSec?: number;
 }
 
@@ -436,6 +438,7 @@ export type EngineMachineState =
   | 'charging'
   | 'stopping'
   | 'failed_no_load'
+  | 'failed_no_catch'            // what the Pi actually publishes for a missed crank
   | 'failed_did_not_catch'
   | 'failed_timeout'
   | 'failed_overtemp'
@@ -455,6 +458,9 @@ export interface EngineState {
   voltageStop?: number;
   maxDurationSec?: number;
   phase?: string;                  // intra-state phase tag (e.g. 'spark_on')
+  // Set with phase 'crank_retry_wait' while the Pi pauses between cranks.
+  crankAttempt?: number;           // the attempt about to run (2 = second crank)
+  crankAttempts?: number;          // total cranks allowed this start cycle
   error?: string;                  // populated on failed_error
   // Set by engine.stop when spark is off but the engine kept turning; the
   // state stays 'running' (it is). Cleared on the next state change.

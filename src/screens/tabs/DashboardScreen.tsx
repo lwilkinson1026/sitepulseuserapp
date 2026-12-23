@@ -292,12 +292,6 @@ export function DashboardScreen() {
   const [autoRecharge, setAutoRechargeOptimistic] = useOptimistic(
     chargeConfig.data?.enabled ?? false,
   );
-  const quietRaw = chargeConfig.data?.quietHours;
-  const quietHours =
-    quietRaw && quietRaw.start && quietRaw.end && quietRaw.start !== quietRaw.end
-      ? quietRaw
-      : null;
-
   const onAutoRechargeChange = async (next: boolean) => {
     if (!user || !unitId) return;
     if (!next) {
@@ -319,26 +313,6 @@ export function DashboardScreen() {
     }
   };
 
-  const onClearQuietHours = async () => {
-    if (!user || !unitId) return;
-    const ok = await confirm({
-      title: 'Remove quiet hours?',
-      message:
-        'The engine will be allowed to start at any time of day or night when the battery is low.',
-      confirmLabel: 'Remove',
-      destructive: true,
-    });
-    if (!ok) return;
-    try {
-      // Equal start and end is how the Pi reads "no quiet hours".
-      await updateChargeConfig(unitId, user.uid, {
-        quietHours: { start: '00:00', end: '00:00' },
-      });
-    } catch (e) {
-      console.warn('[dashboard] clear quiet hours failed', e);
-    }
-  };
-
   const [heroEngineBusy, setHeroEngineBusy] = useState(false);
   const heroEngineRaw = engineState.data?.state;
   const heroEngine: HeroEngineState =
@@ -356,13 +330,26 @@ export function DashboardScreen() {
       ? 'Engine bogged and stopped  ·  check fuel'
       : heroEngineRaw === 'failed_overtemp'
         ? 'Engine stopped  ·  over temperature'
-        : heroEngineRaw === 'failed_did_not_catch' || heroEngineRaw === 'failed_timeout'
+        : heroEngineRaw === 'failed_no_catch' ||
+            heroEngineRaw === 'failed_did_not_catch' ||
+            heroEngineRaw === 'failed_timeout'
           ? 'Engine did not start  ·  check fuel'
           : heroEngineRaw === 'failed_low_voltage' || heroEngineRaw === 'failed_no_load'
             ? 'Engine ran but did not charge'
             : heroEngine === 'fault'
               ? 'Engine fault'
               : null;
+
+  // While the Pi is working through its crank attempts, say which one.
+  const crankAttempt = engineState.data?.crankAttempt;
+  const crankAttempts = engineState.data?.crankAttempts;
+  const heroEngineLabel =
+    heroEngine === 'starting' &&
+    engineState.data?.phase === 'crank_retry_wait' &&
+    typeof crankAttempt === 'number' &&
+    typeof crankAttempts === 'number'
+      ? `Starting ${crankAttempt}/${crankAttempts}`
+      : undefined;
 
   const onHeroEnginePress = async () => {
     if (!user || !unitId || heroEngineBusy) return;
@@ -414,8 +401,9 @@ export function DashboardScreen() {
       console.warn('[dashboard] hero engine command failed', e);
       setHeroNotice('Could not send the command  ·  check your connection');
     } finally {
-      // A start can run to three cranks with rests between (about 45 s);
-      // a stop waits up to 15 s for the engine to spin down.
+      // A start can run to five cranks with short gaps (about 45 s), and the
+      // pill reads "Starting" for all of it; this only blocks a double tap.
+      // A stop waits up to 15 s for the engine to spin down.
       setTimeout(() => setHeroEngineBusy(false), stopping ? 18000 : 15000);
     }
   };
@@ -629,6 +617,7 @@ export function DashboardScreen() {
         <UnitHero
           engine={heroEngine}
           engineFault={heroEngineFault}
+          engineLabel={heroEngineLabel}
           acOn={snapshot.lcd_lit === false ? null : snapshot.ac_active}
           link={heroLink}
           notice={heroNotice}
@@ -642,8 +631,6 @@ export function DashboardScreen() {
           enabled={autoRecharge}
           onChange={onAutoRechargeChange}
           disabled={!user || chargeConfig.loading}
-          quietHours={quietHours}
-          onClearQuietHours={onClearQuietHours}
         />
 
         <CornerBrackets style={styles.hero}>

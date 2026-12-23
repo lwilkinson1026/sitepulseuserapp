@@ -89,6 +89,11 @@ def _fake_engine(db, start_results, charge_raises=None):
             raise charge_raises
         db.set_state("charging")
 
+    def _publish_state(_db, _unit, state, extra=None, new_action=False):
+        calls.setdefault("published", []).append((state, dict(extra or {})))
+        db.set_state(state)
+
+    mod._publish_state = _publish_state
     mod.handle_engine_start = handle_engine_start
     mod.handle_engine_charge = handle_engine_charge
     return mod, calls
@@ -105,7 +110,7 @@ class EngineRun(unittest.TestCase):
         db = FakeDb("idle")
         eng, calls = _fake_engine(db, ["running"])
         self._run(db, eng)
-        self.assertEqual(calls, {"start": 1, "charge": 1})
+        self.assertEqual((calls["start"], calls["charge"]), (1, 1))
         self.assertEqual(db.docs["units/U/current/engine"]["state"], "charging")
         self.assertIn("engine.auto_charge", db.event_types())
 
@@ -113,7 +118,7 @@ class EngineRun(unittest.TestCase):
         db = FakeDb("idle", soc=None)
         eng, calls = _fake_engine(db, ["running"])
         self._run(db, eng)
-        self.assertEqual(calls, {"start": 1, "charge": 1})
+        self.assertEqual((calls["start"], calls["charge"]), (1, 1))
         self.assertIn("unknown", db.events[0]["message"])
 
     def test_cold_start_recranks(self):
@@ -122,7 +127,36 @@ class EngineRun(unittest.TestCase):
         sup = sup_mod.EngineSupervisor(db, "U")
         sup._stop_event.wait = lambda _t: False  # skip the real delay
         self._run(db, eng, sup)
-        self.assertEqual(calls, {"start": 2, "charge": 1})
+        self.assertEqual((calls["start"], calls["charge"]), (2, 1))
+        # The gap between cranks reads as a start in progress, not a failure.
+        self.assertEqual(
+            calls["published"],
+            [("starting", {"phase": "crank_retry_wait", "crankAttempt": 2, "crankAttempts": 5})],
+        )
+
+    def test_winter_start_catches_on_fifth_crank(self):
+        db = FakeDb("idle")
+        eng, calls = _fake_engine(db, ["failed_no_catch"] * 4 + ["running"])
+        sup = sup_mod.EngineSupervisor(db, "U")
+        gaps = []
+        sup._stop_event.wait = lambda t: gaps.append(t) or False
+        self._run(db, eng, sup)
+        self.assertEqual((calls["start"], calls["charge"]), (5, 1))
+        self.assertEqual(gaps, [5.0, 5.0, 5.0, 5.0])
+        self.assertNotIn("engine.auto_start_no_catch", db.event_types())
+
+    def test_old_stored_retry_keys_are_ignored(self):
+        db = FakeDb("idle")
+        db.docs["units/U/config/engine"] = {
+            "supervisor": {"crankRetryMax": 2, "crankRetryDelaySec": 10},
+        }
+        eng, calls = _fake_engine(db, ["failed_no_catch"] * 4 + ["running"])
+        sup = sup_mod.EngineSupervisor(db, "U")
+        gaps = []
+        sup._stop_event.wait = lambda t: gaps.append(t) or False
+        self._run(db, eng, sup)
+        self.assertEqual(calls["start"], 5)
+        self.assertEqual(gaps, [5.0] * 4)
 
     def test_never_catches_raises(self):
         db = FakeDb("idle")
@@ -131,8 +165,11 @@ class EngineRun(unittest.TestCase):
         sup._stop_event.wait = lambda _t: False
         with self.assertRaises(RuntimeError):
             self._run(db, eng, sup)
-        self.assertEqual(calls["start"], 3)  # first try + crankRetryMax (2)
+        self.assertEqual(calls["start"], 5)  # crankAttempts
         self.assertEqual(calls["charge"], 0)
+        # Only the final miss is left showing as a failure.
+        self.assertEqual(db.docs["units/U/current/engine"]["state"], "failed_no_catch")
+        self.assertEqual(db.event_types().count("engine.auto_start_no_catch"), 1)
 
     def test_stop_during_retry_delay_cancels_recrank(self):
         db = FakeDb("idle")
@@ -146,7 +183,7 @@ class EngineRun(unittest.TestCase):
         sup._stop_event.wait = wait_then_someone_stops
         with self.assertRaises(RuntimeError):
             self._run(db, eng, sup)
-        self.assertEqual(calls, {"start": 1, "charge": 0})
+        self.assertEqual((calls["start"], calls["charge"]), (1, 0))
         self.assertIn("engine.auto_start_retry_cancelled", db.event_types())
 
     def test_already_running_just_charges(self):
@@ -187,8 +224,39 @@ class EngineRun(unittest.TestCase):
         with mock.patch.object(sup_mod, "_supervisor", live), \
              mock.patch.dict(sys.modules, {"engine": eng}):
             sup_mod.handle_engine_run(db, "U", {})
-        self.assertEqual(calls, {"start": 1, "charge": 1})
+        self.assertEqual((calls["start"], calls["charge"]), (1, 1))
         self.assertIsNotNone(live._auto_start_at)
+
+
+class _Telemetry:
+    """Drives one supervisor tick with a chosen state and charge level."""
+
+    @staticmethod
+    def tick(soc, hour_irrelevant=True):
+        db = FakeDb("idle", soc=soc)
+        # Stored config from an older unit: quiet hours covering the whole day.
+        db.docs["units/U/config/charge"] = {
+            "enabled": True,
+            "quietHours": {"start": "00:00", "end": "23:59"},
+            "allowQuietOverride": False,
+        }
+        db.docs["units/U/config/engine"] = {"supervisor": {"respectQuietHours": True}}
+        eng, calls = _fake_engine(db, ["running"])
+        sup = sup_mod.EngineSupervisor(db, "U")
+        sup._pre_wake_lcd = lambda: None
+        with mock.patch.dict(sys.modules, {"engine": eng}):
+            sup._tick(sup._load_supervisor_config())
+        return calls
+
+
+class NoQuietHours(unittest.TestCase):
+    def test_low_battery_starts_despite_stored_quiet_hours(self):
+        calls = _Telemetry.tick(soc=20)
+        self.assertEqual((calls["start"], calls["charge"]), (1, 1))
+
+    def test_healthy_battery_does_not_start(self):
+        calls = _Telemetry.tick(soc=70)
+        self.assertEqual((calls["start"], calls["charge"]), (0, 0))
 
 
 if __name__ == "__main__":

@@ -22,11 +22,15 @@ fallback), then evaluates:
   state startswith "failed" (anything else)         → no-op (manual review)
   state == charging                                 → no-op (charge loop owns it)
 
-  state == idle, soc <= socCritical,
-    AND (quiet hours OFF OR allowQuietOverride)     → auto-start ("critical_soc")
-  state == idle, soc <= socStart, no quiet          → auto-start ("low_soc")
+  state == idle, soc <= socCritical                → auto-start ("critical_soc")
+  state == idle, soc <= socStart                    → auto-start ("low_soc")
   state == idle, ttempty <= runwayThresholdMin
-    AND soc <= proactiveSocCeiling, no quiet        → auto-start ("load_aware")
+    AND soc <= proactiveSocCeiling                  → auto-start ("load_aware")
+
+There are no quiet hours. Auto recharge is either on or off; when it is on
+the engine may start at any time of day. config/charge.quietHours and
+allowQuietOverride, and supervisor.respectQuietHours, may still exist in a
+unit's stored config from before 2026-12-23 and are ignored.
 
   state == running, soc >= socStop,
     AND (ttempty is None OR ttempty >= sustainableRunwayMin)
@@ -47,14 +51,20 @@ Auto-start cycle blocks on handle_engine_start until catch or failure,
 then immediately fires handle_engine_charge (which spawns the bg charge
 loop and returns).
 
-Cold-start crank retry
-----------------------
-A cold engine routinely needs two cranks to fire. One crank is a
-maxDurationSec (~4 s) burst; if it ends in failed_no_catch / failed_no_load
-the supervisor waits crankRetryDelaySec and cranks again, up to
-crankRetryMax extra attempts, all inside the same _auto_start_cycle call
-(so the retry lands well within 30 s of the first miss — the tick interval
-and action cooldown never get a chance to delay it).
+Cold-start crank attempts
+-------------------------
+A cold engine routinely needs several cranks to fire, four or five in
+winter. One crank is a maxDurationSec (~4 s) burst; if it ends in
+failed_no_catch / failed_no_load the supervisor waits crankRetryGapSec and
+cranks again, up to crankAttempts cranks in total, all inside the same
+_auto_start_cycle call (so the tick interval and action cooldown never get a
+chance to delay it).
+
+A miss with attempts left is not an error and is not shown as one: during
+the gap the engine state is published as "starting" (phase
+"crank_retry_wait", with crankAttempt / crankAttempts) instead of the
+failed_* state the crank left behind. Only when the last attempt misses is
+the failed state left in place for the app, the event feed and a person.
 
 The retry budget is shared with the "false catch" path: the crank loop can
 declare "running" on an engine that fired for a moment and died, in which
@@ -85,8 +95,8 @@ Manual run (`engine.run`)
 The app's "start engine" tap issues one command, `engine.run`, handled by
 handle_engine_run() below. It runs the SAME start → charge cycle as an
 auto-start (crank retries, chained charge, false-catch recovery), just
-triggered by a person instead of a threshold. It ignores `enabled`, quiet
-hours and the SoC thresholds, because someone asked for it explicitly. Once
+triggered by a person instead of a threshold. It ignores `enabled` and the
+SoC thresholds, because someone asked for it explicitly. Once
 the engine is charging, the normal rules apply again: with the supervisor
 enabled it auto-stops at socStop like any other run.
 """
@@ -96,7 +106,6 @@ from __future__ import annotations
 import os
 import threading
 import time
-from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
 from firebase_admin import firestore
@@ -113,7 +122,7 @@ DEFAULT_SUPERVISOR_CONFIG: Dict[str, Any] = {
     # Primary decision signal: Predator LCD coulomb-counted SoC (0-100 %).
     # Used when battery_soc is present in the snapshot.
     "socStart":              25,    # ≤ this → auto-start (in active window)
-    "socCritical":           12,    # ≤ this → start regardless of quiet hours
+    "socCritical":           12,    # ≤ this → logged as a critical start
     "socStop":               85,    # ≥ this → auto-stop (subject to load guard)
 
     # Load-aware proactive start: if the Predator BMS's runway estimate
@@ -156,22 +165,25 @@ DEFAULT_SUPERVISOR_CONFIG: Dict[str, Any] = {
     # After firing any auto-action, ignore further triggers for this long.
     "actionCooldownSec":     60,
 
-    # Cold-start crank retry. A cold engine typically needs two cranks to
-    # fire, so a single failed_no_catch is not a fault — re-crank after a
-    # short starter-cooling pause. crankRetryMax is the number of EXTRA
-    # attempts after the first (2 → three cranks total). Budget is per
-    # auto-start cycle and is shared with the false-catch path below.
-    "crankRetryMax":         2,
-    "crankRetryDelaySec":    10,
+    # Cold-start crank attempts. A cold engine can need four or five cranks
+    # to fire in winter, so a miss is not a fault until the budget is spent.
+    # crankAttempts is the TOTAL number of cranks per start cycle;
+    # crankRetryGapSec is the pause between them. The budget is per start
+    # cycle and is shared with the false-catch path below.
+    #
+    # These replace crankRetryMax (extra attempts, was 2) and
+    # crankRetryDelaySec (was 10). The old keys are deliberately no longer
+    # read: every unit seeded before 2026-12-23 has 2 and 10 stored in
+    # config/engine.supervisor, and those stored values would otherwise keep
+    # overriding the new defaults.
+    "crankAttempts":         5,
+    "crankRetryGapSec":      5,
     # False-catch window. If the charge loop reports failed_engine_bogged
     # within this many seconds of our auto-start, treat it as an engine
     # that fired briefly and died, and re-crank (engine must read stopped
     # first). Must cover engine.charge.rampUpSec, since the charge loop's
     # bog check only arms after the ramp.
     "bogRetryWindowSec":     120,
-    # Honor config/charge.quietHours when deciding whether to start.
-    # socCritical override still applies if allowQuietOverride=true.
-    "respectQuietHours":     True,
 }
 
 
@@ -190,23 +202,11 @@ RETRYABLE_CRANK_STATES = ("failed_no_catch", "failed_no_load")
 
 # ─── helpers ───────────────────────────────────────────────────────────────
 
-def _is_in_quiet_hours(start_str: str, end_str: str, now: datetime) -> bool:
-    """`start_str`/`end_str` are "HH:MM" 24-hour. Spans midnight when
-    end <= start (e.g. 21:00–07:00). Local time per the Pi's clock."""
-    try:
-        sh, sm = (int(p) for p in start_str.split(":"))
-        eh, em = (int(p) for p in end_str.split(":"))
-    except Exception:
-        return False
-    now_min = now.hour * 60 + now.minute
-    start_min = sh * 60 + sm
-    end_min = eh * 60 + em
-    if start_min == end_min:
-        return False
-    if start_min < end_min:
-        return start_min <= now_min < end_min
-    # spans midnight
-    return now_min >= start_min or now_min < end_min
+def _crank_budget(cfg: Dict[str, Any]) -> Tuple[int, float]:
+    """(extra cranks allowed after the first, seconds between cranks)."""
+    attempts = max(1, int(cfg.get("crankAttempts", 5)))
+    gap = max(0.0, float(cfg.get("crankRetryGapSec", 5)))
+    return attempts - 1, gap
 
 
 # ─── supervisor class ──────────────────────────────────────────────────────
@@ -317,9 +317,6 @@ class EngineSupervisor:
         proactive_lim = int(cfg.get("proactiveSocCeiling",  60))
         sustainable  = int(cfg.get("sustainableRunwayMin", 180))
 
-        in_quiet = bool(cfg.get("respectQuietHours", True)) and self._is_quiet_hours()
-        allow_quiet_override = self._load_allow_quiet_override()
-
         ttempty = telem.get("ttempty")  # minutes, or None
 
         # Never fire the engine to recharge a pack that is already recharging
@@ -336,12 +333,12 @@ class EngineSupervisor:
             return
 
         if state in (None, "idle"):
-            # 1. Critical SoC — fires even in quiet hours if user allowed it.
-            if soc <= soc_critical and (not in_quiet or allow_quiet_override):
+            # 1. Critical SoC.
+            if soc <= soc_critical:
                 self._auto_start_cycle(soc, soc_source, ttempty, "critical_soc", cfg)
                 return
             # 2. Normal low-SoC trigger.
-            if soc <= soc_start and not in_quiet:
+            if soc <= soc_start:
                 self._auto_start_cycle(soc, soc_source, ttempty, "low_soc", cfg)
                 return
             # 3. Load-aware proactive start: short runway AND already somewhat
@@ -351,7 +348,6 @@ class EngineSupervisor:
                 ttempty is not None
                 and ttempty <= runway_thr
                 and soc <= proactive_lim
-                and not in_quiet
             ):
                 self._auto_start_cycle(soc, soc_source, ttempty, "load_aware", cfg)
                 return
@@ -400,10 +396,9 @@ class EngineSupervisor:
         """
         # Import lazily so this module imports cleanly on a Mac without
         # the Pi hardware deps.
-        from engine import handle_engine_start, handle_engine_charge
+        from engine import handle_engine_start, handle_engine_charge, _publish_state
 
-        max_retries = max(0, int(cfg.get("crankRetryMax", 2)))
-        retry_delay = max(0.0, float(cfg.get("crankRetryDelaySec", 10)))
+        max_retries, retry_delay = _crank_budget(cfg)
 
         if not is_retry:
             self._retries_used = 0
@@ -468,22 +463,33 @@ class EngineSupervisor:
                     f"in {retry_delay:.0f}s",
                     flush=True,
                 )
+                # Between attempts this is still a start in progress, not
+                # a failure, so say so: otherwise the app shows a red fault
+                # for the few seconds before every re-crank.
+                waiting = "starting"
+                _publish_state(self.db, self.unit_id, waiting, {
+                    "phase":         "crank_retry_wait",
+                    "crankAttempt":  attempt + 1,
+                    "crankAttempts": max_retries + 1,
+                })
                 if self._stop_event.wait(retry_delay):
+                    # Shutting down mid-start: put the real outcome back.
+                    _publish_state(self.db, self.unit_id, state)
                     return
                 # If the state moved while we waited, something else acted on
                 # the engine (most likely someone pressed Stop). Re-cranking
                 # now would start an engine a person just told to stay off.
                 state_now = self._read_engine_state()
-                if state_now != state:
+                if state_now != waiting:
                     self._log_event(
                         "engine.auto_start_retry_cancelled",
-                        f"Not re-cranking: engine state changed from {state} to "
-                        f"{state_now!r} during the retry delay",
+                        f"Not re-cranking: engine state changed to {state_now!r} "
+                        f"during the gap after crank {attempt}",
                         "info",
-                        {"from": state, "to": state_now, "attempt": attempt, "reason": reason},
+                        {"after": state, "to": state_now, "attempt": attempt, "reason": reason},
                     )
                     print(
-                        f"[supervisor] retry cancelled: state {state} → {state_now!r}",
+                        f"[supervisor] retry cancelled: state → {state_now!r}",
                         flush=True,
                     )
                     return
@@ -540,7 +546,7 @@ class EngineSupervisor:
         if self._auto_start_at is None:
             return False
         window      = max(0.0, float(cfg.get("bogRetryWindowSec", 120)))
-        max_retries = max(0, int(cfg.get("crankRetryMax", 2)))
+        max_retries, _gap = _crank_budget(cfg)
         elapsed     = time.monotonic() - self._auto_start_at
         if elapsed > window or self._retries_used >= max_retries:
             return False
@@ -783,28 +789,6 @@ class EngineSupervisor:
         except Exception:
             pass
         return 100
-
-    def _load_allow_quiet_override(self) -> bool:
-        try:
-            snap = self.db.document(f"units/{self.unit_id}/config/charge").get()
-            if snap.exists:
-                return bool((snap.to_dict() or {}).get("allowQuietOverride", False))
-        except Exception:
-            pass
-        return False
-
-    def _is_quiet_hours(self) -> bool:
-        try:
-            snap = self.db.document(f"units/{self.unit_id}/config/charge").get()
-            if not snap.exists:
-                return False
-            qh = (snap.to_dict() or {}).get("quietHours", {})
-            start, end = qh.get("start"), qh.get("end")
-            if not start or not end:
-                return False
-            return _is_in_quiet_hours(start, end, datetime.now())
-        except Exception:
-            return False
 
     def _read_engine_telemetry(self) -> Tuple[Optional[str], Dict[str, Any]]:
         """Read engine state + snapshot fields the supervisor needs.

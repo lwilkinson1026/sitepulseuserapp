@@ -37,6 +37,8 @@ type UnitHeroProps = {
   engine: HeroEngineState;
   /** Short fault headline, shown when engine === 'fault'. */
   engineFault?: string | null;
+  /** Overrides the pill's status word, e.g. "Starting 2/5". */
+  engineLabel?: string;
   /** One-off message about the last command (e.g. a start that failed). */
   notice?: string | null;
   /** null = unknown (display asleep / no telemetry). */
@@ -279,6 +281,7 @@ function Pill({
 export function UnitHero({
   engine,
   engineFault,
+  engineLabel,
   notice,
   acOn,
   link,
@@ -387,7 +390,7 @@ export function UnitHero({
             />
             <Pill
               label="Engine"
-              value={ENGINE_WORD[engine]}
+              value={engineLabel ?? ENGINE_WORD[engine]}
               dot={engineColor}
               onPress={onEnginePress}
               disabled={engineBusy}
