@@ -23,7 +23,8 @@ What the bot is responsible for:
 1. **Keep power available.** No unit's battery should run flat while loads
    depend on it.
 2. **Don't waste fuel or annoy people.** Run the engine only when the battery
-   needs it, prefer daytime, and respect quiet hours.
+   needs it. (Quiet hours were removed 2026-12-23; time of day no longer
+   holds back a needed start.)
 3. **Catch problems early.** Offline units, failed engine starts, overheating
    and low fuel get noticed within minutes, not days.
 4. **Tell a human** whenever something needs hands on site or looks wrong.
@@ -119,7 +120,7 @@ Engine commands also return `engineStateNow`.
 | `stop_engine(unitId)` | Graceful stop: ends charging, cuts spark, waits for RPM to drop | **Always allowed**, even if the unit looks offline. The safe direction. |
 | `tune_charge(unitId, currentAmps)` | Changes the current of a charge loop that is already running | Only valid while `state = charging` |
 | `override_schedule(unitId, action)` | `run_now`, `stop`, or `allow_quiet_once` against the on-board scheduler | `run_now` is rate-limited |
-| `update_charge_schedule(unitId, …)` | Change windows, quiet hours, preset, enabled | Persistent. Change only on Landon's instruction. |
+| `update_charge_schedule(unitId, …)` | Change enabled (auto recharge). Windows, quiet hours and presets are no longer used by the unit | Persistent. Change only on Landon's instruction. |
 | `wake_lcd(unitId)` | Lights the display; does nothing if it is already lit | Do this when `battery_soc` is `null` (the display sleeps and SoC goes blind) |
 | `toggle_ac(unitId)` | Presses the AC button, **toggling** output | `ac_active` is unreliable (see section 7). High impact: it can cut a customer's power. |
 | `set_fan(unitId, mode, speedPct?)` | Cooling fan auto or manual | Leave it on `auto` unless you're responding to overheating |
@@ -181,7 +182,7 @@ SoC comes from two sources:
 | Pack V | SoC | Meaning |
 |---|---|---|
 | ≤ 45.0 | 0 % | Controller aborts charging below this |
-| 46.5 | ~10 % | **Critical.** Charge even during quiet hours. |
+| 46.5 | ~10 % | **Critical.** Charge now. |
 | 48.0 | ~20 % | **Start charging** |
 | 48.5–49.5 | 30–60 % | Flat plateau. Voltage tells you little here. |
 | 50.1 | ~71 % | |
@@ -201,13 +202,14 @@ Work through the rules in order for each online unit with `access = full`.
    Don't stop a charge early unless there's a reason: overheat, a human request,
    or a stuck state.
 2. **Critical: SoC ≤ 12 %, or pack ≤ 46.5 V at rest, and not charging.**
-   `charge_engine` now, even during quiet hours. Tell Landon.
+   `charge_engine` now. Tell Landon.
 3. **Low: SoC ≤ 25 %, or pack ≤ 48.0 V at rest, and not charging.**
-   - Outside quiet hours (**23:00–06:00 unit-local**; `get_config charge` gives
-     the exact hours): `charge_engine`.
-   - Inside quiet hours: wait, unless the runway is short. If
-     `time_to_empty_minutes` < 120, or the load is high and SoC is falling fast,
-     treat it as critical.
+   `charge_engine`. There are no quiet hours (removed 2026-12-23): time of day
+   is never a reason to wait. If `time_to_empty_minutes` < 120, or the load is
+   high and SoC is falling fast, treat it as critical.
+   At SoC ≤ 10 % the unit switches its own AC outlets off to protect a reserve
+   and back on at 20 % (`ac.cutoff` / `ac.restored` events). Don't switch AC
+   back on below 20 %, and don't treat AC being off in that range as a fault.
 4. **Is the unit already managing itself?** Check `autoRecharge.enabled` from
    `get_unit_status` (or `autoRechargeEnabled` in `list_units`). If it's `true`,
    the unit's own supervisor starts and stops the engine on these same
@@ -398,11 +400,15 @@ BATTERY RULES (15S LiFePO4)
   complete, ~53.0 V full. 48.5-49.5 V is a flat plateau where voltage says
   little. While charging, voltage reads 2-3 V HIGH; never judge "full" from
   voltage mid-charge.
-- Critical (SoC <=12% or <=46.5 V at rest, not charging): charge_engine now,
-  even in quiet hours, and escalate.
-- Low (SoC <=25% or <=48.0 V at rest, not charging): charge_engine unless it
-  is quiet hours (default 23:00-06:00 unit-local; check get_config "charge").
-  In quiet hours, wait unless time_to_empty_minutes < 120.
+- Critical (SoC <=12% or <=46.5 V at rest, not charging): charge_engine now
+  and escalate.
+- Low (SoC <=25% or <=48.0 V at rest, not charging): charge_engine. There
+  are no quiet hours: time of day is never a reason to wait. Ignore any
+  quietHours still shown by get_config "charge".
+- At SoC <=10% the unit switches its own AC outlets off to protect a reserve
+  for the controller, the link and an engine crank, and switches them back on
+  at 20% (events ac.cutoff / ac.restored). Do not use toggle_ac to switch AC
+  back on below 20%, and do not treat AC being off in that range as a fault.
 - Check autoRecharge in get_unit_status (autoRechargeEnabled in
   list_units). If enabled = true, the unit's own supervisor manages charging
   on these same thresholds; do not duplicate it. Only intervene if it
@@ -488,8 +494,10 @@ respect:
 
 - **The customer's staff are on site** and do routine maintenance (oil,
   filters, fuel). Engine starts happen near people. Keep starts to what's
-  necessary, and respect quiet hours unless the battery is critical.
+  necessary.
 - **Never cut the customer's power on purpose.** No `toggle_ac` without Landon.
+  The one automatic exception is the unit's own low-battery cutoff: AC off at
+  10 %, back on at 20 %, done by the Pi, not the bot.
 - **The rental agreement gives no right to disable the unit for non-payment.**
   The bot must never be used for that.
 - **Notification overlap:** UNIT-002's app login (landon@sitepulse.space) is
@@ -497,7 +505,7 @@ respect:
   alerts, reach UVT's staff too.** Keep `reason` text professional and factual.
   Send internal escalations through a channel only Landon sees.
 - **Timezone:** the unit is in Eastern time. Check `list_units` → `timezone`
-  and interpret quiet hours in unit-local time.
+  and report times in unit-local time.
 
 ---
 

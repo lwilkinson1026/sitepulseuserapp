@@ -10,7 +10,7 @@ Usage:
 Defaults match the locked-in decisions documented in the feature plan:
   - Waveshare RPi Relay Board (B), 3 channels; channel 1 = security light
   - LiFePO4 thresholds (SoC %, cell-count independent): socStart 25, socStop 85, socCritical 12
-  - Quiet hours 21:00–07:00, allowQuietOverride = false
+  - No quiet hours (removed 2026-12-23); auto recharge is on or off
   - Camera: /dev/video0, 720p @ 24fps, no Cloudflare input bound yet
 """
 
@@ -274,7 +274,7 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
             # Supervisor pre-wakes the LCD at every tick so battery_soc is
             # fresh; voltage thresholds below are fallback when LCD asleep.
             "socStart":             25,    # ≤ this → auto-start (active window)
-            "socCritical":          12,    # ≤ this → start even in quiet hours
+            "socCritical":          12,    # ≤ this → logged as a critical start
             "socStop":              85,    # ≥ this → auto-stop (with load guard)
 
             # Load-aware proactive start (uses Predator BMS
@@ -293,17 +293,21 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
             # wake failed). Stop threshold lives in engine.charge.voltageStop.
             "voltageStart":         _pack_v(3.200),
             "voltageCritical":      _pack_v(3.100),
-                                            # (if allowQuietOverride is true)
             "tickIntervalSec":      15,
             "actionCooldownSec":    60,
-            "respectQuietHours":    True,
 
-            # Cold-start crank retry. A cold engine typically needs two
-            # cranks to fire, so a single failed_no_catch is re-cranked
-            # after a starter-rest pause instead of being left for manual
-            # review. crankRetryMax = EXTRA attempts after the first.
-            "crankRetryMax":        2,
-            "crankRetryDelaySec":   10,
+            # Cold-start crank attempts. A cold engine can need four or
+            # five cranks in winter, so a miss is re-cranked after a short
+            # pause and only the last miss is left as a failure.
+            # crankAttempts = TOTAL cranks per start cycle. (Replaces
+            # crankRetryMax / crankRetryDelaySec, which are no longer read.)
+            "crankAttempts":        5,
+            "crankRetryGapSec":     5,
+            # Low-battery AC cutoff (pi/ac_guard.py): outlets off at
+            # acCutoffSoc, back on at acRestoreSoc.
+            "acCutoffEnabled":      True,
+            "acCutoffSoc":          10,
+            "acRestoreSoc":         20,
             # False-catch window: if the charge loop reports
             # failed_engine_bogged within this many seconds of the
             # supervisor's own auto-start and the engine reads stopped,
@@ -321,8 +325,6 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
         "socStart": 25,
         "socStop": 85,
         "socCritical": 12,
-        "quietHours": {"start": "21:00", "end": "07:00"},
-        "allowQuietOverride": False,
     },
 }
 

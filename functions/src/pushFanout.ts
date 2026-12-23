@@ -54,6 +54,23 @@ const COPY: Record<string, { title: string; body: (payload: Record<string, unkno
     title: 'Geofence tripped',
     body: () => 'The unit moved outside its geofence. Tap for live location.',
   },
+  // Low-battery AC cutoff (pi/ac_guard.py). A customer may share the login
+  // these go to, so the copy says what happened and what brings power back.
+  'ac.cutoff': {
+    title: 'AC outlets switched off',
+    body: (p) =>
+      `Battery reached ${p.soc ?? p.cutoffSoc ?? 10}%. AC outlets are off to protect the reserve and ` +
+      `will come back on at ${p.restoreSoc ?? 20}%.`,
+  },
+  'ac.restored': {
+    title: 'AC outlets back on',
+    body: (p) => `Battery is at ${p.soc ?? '??'}%. AC outlets are on again.`,
+  },
+  'ac.cutoff_unconfirmed': {
+    title: 'AC cutoff not confirmed',
+    body: (p) =>
+      `Battery is at ${p.soc ?? '??'}% and the unit could not confirm the AC outlets switched off. Check the unit.`,
+  },
   'fuel.low': {
     title: 'Low fuel',
     body: (p) =>

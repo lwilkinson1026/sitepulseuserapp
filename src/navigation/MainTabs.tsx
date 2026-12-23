@@ -3,9 +3,6 @@ import { Platform, StyleSheet, Text, View } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DashboardScreen } from '../screens/tabs/DashboardScreen';
-import { OutletsScreen } from '../screens/tabs/OutletsScreen';
-import { ScheduleScreen } from '../screens/tabs/ScheduleScreen';
-import { SentryScreen } from '../screens/tabs/SentryScreen';
 import { ActivityScreen } from '../screens/tabs/ActivityScreen';
 import { EngineStatusBar } from '../components/EngineStatusBar';
 import { colors, fonts, hairline } from '../theme';
@@ -20,10 +17,7 @@ const Tab = createBottomTabNavigator<MainTabsParamList>();
 
 const TAB_LABELS: Record<keyof MainTabsParamList, { num: string; label: string }> = {
   Dashboard: { num: '01', label: 'DASHBOARD' },
-  Outlets:   { num: '02', label: 'OUTLETS' },
-  Schedule:  { num: '03', label: 'SCHEDULE' },
-  Sentry:    { num: '04', label: 'SENTRY' },
-  Activity:  { num: '05', label: 'ACTIVITY' },
+  Activity:  { num: '02', label: 'ACTIVITY' },
 };
 
 function TabLabel({ routeName, focused }: { routeName: keyof MainTabsParamList; focused: boolean }) {
@@ -89,9 +83,6 @@ export function MainTabs() {
         })}
       >
         <Tab.Screen name="Dashboard" component={DashboardScreen} />
-        <Tab.Screen name="Outlets" component={OutletsScreen} />
-        <Tab.Screen name="Schedule" component={ScheduleScreen} />
-        <Tab.Screen name="Sentry" component={SentryScreen} />
         <Tab.Screen name="Activity" component={ActivityScreen} />
       </Tab.Navigator>
     </View>

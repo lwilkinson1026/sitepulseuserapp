@@ -1,18 +1,23 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, Screen, SecondaryCTA, UnitSwitcher } from '../../components';
+import { AutoRechargeToggle, BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, Screen, SecondaryCTA, UnitHero, UnitSwitcher } from '../../components';
+import type { HeroEngineState, HeroLinkState } from '../../components/UnitHero';
 import { useUnitTelemetry } from '../../hooks/useUnitTelemetry';
 import { useUnitDoc } from '../../hooks/useUnitDoc';
 import { useAuth } from '../../hooks/AuthContext';
-import type { EngineState } from '../../firebase/types';
+import type { AcCutoffState, ChargeConfig, EngineState } from '../../firebase/types';
+import { useOptimistic } from '../../hooks/useOptimistic';
 import {
   chargeEngine,
   crankEngine,
+  runEngine,
   startEngine,
   stopEngine,
   toggleAc,
   tuneCharge,
+  updateChargeConfig,
   wakeLcd,
+  watchCommand,
 } from '../../firebase/commands';
 import { confirm } from '../../lib/confirm';
 import { colors, fonts, hairline, spacing, tracking, typeScale } from '../../theme';
@@ -90,7 +95,7 @@ export function DashboardScreen() {
   const { loading, snapshot, staleness, error } = useUnitTelemetry(unitId);
   // Subscribe to the Pi-published engine runtime state so we can flip the
   // charging-input tile on only when the regen loop is actively running.
-  // Same doc the ScheduleScreen reads — the Pi merges scheduler and runtime
+  // The Pi merges scheduler and runtime
   // fields together, so this read may contain both shapes.
   const engineState = useUnitDoc<EngineState>(unitId, 'current', 'engine');
   const { user } = useAuth();
@@ -266,6 +271,174 @@ export function DashboardScreen() {
     }
   };
 
+  // ── Unit hero (tap the engine bay / outlet end on the picture) ──────────
+  // The engine tap sends ONE command, engine.run. The Pi runs the whole
+  // start-then-charge cycle itself (pi/engine_supervisor.py), so nothing
+  // depends on this page staying open. The command's result is watched so a
+  // failure is shown here instead of the tap appearing to do nothing. A unit
+  // whose Pi code predates engine.run acks it as an unknown command kind.
+  const [heroNotice, setHeroNotice] = useState<string | null>(null);
+  const stopWatchingRun = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopWatchingRun.current?.(), []);
+  useEffect(() => {
+    // A different unit's failure message must not follow the user around.
+    setHeroNotice(null);
+    stopWatchingRun.current?.();
+    stopWatchingRun.current = null;
+  }, [unitId]);
+
+  // The unit switches its own AC off at 10 % battery and back on at 20 %
+  // (pi/ac_guard.py). When that is why AC is off, say so.
+  const acCutoff = useUnitDoc<AcCutoffState>(unitId, 'current', 'acCutoff');
+  const acCutoffActive = acCutoff.data?.active === true;
+
+  // ── Auto recharge (the supervisor's master switch, config/charge.enabled) ──
+  const chargeConfig = useUnitDoc<ChargeConfig>(unitId, 'config', 'charge');
+  const [autoRecharge, setAutoRechargeOptimistic] = useOptimistic(
+    chargeConfig.data?.enabled ?? false,
+  );
+  const onAutoRechargeChange = async (next: boolean) => {
+    if (!user || !unitId) return;
+    if (!next) {
+      const ok = await confirm({
+        title: 'Turn auto recharge off?',
+        message:
+          'The engine will no longer start by itself when the battery runs low. ' +
+          'The unit will shut down when the battery is empty unless someone starts the engine.',
+        confirmLabel: 'Turn off',
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    setAutoRechargeOptimistic(next);
+    try {
+      await updateChargeConfig(unitId, user.uid, { enabled: next });
+    } catch (e) {
+      console.warn('[dashboard] updateChargeConfig failed', e);
+    }
+  };
+
+  const [heroEngineBusy, setHeroEngineBusy] = useState(false);
+  const heroEngineRaw = engineState.data?.state;
+  const heroEngine: HeroEngineState =
+    heroEngineRaw === 'running' || heroEngineRaw === 'charging'
+      ? 'running'
+      : heroEngineRaw === 'starting' || heroEngineRaw === 'cranking'
+        ? 'starting'
+        : heroEngineRaw === 'stopping'
+          ? 'stopping'
+          : heroEngineRaw && heroEngineRaw.startsWith('failed_')
+            ? 'fault'
+            : 'off';
+  const heroEngineFault =
+    heroEngineRaw === 'failed_engine_bogged'
+      ? 'Engine bogged and stopped  ·  check fuel'
+      : heroEngineRaw === 'failed_overtemp'
+        ? 'Engine stopped  ·  over temperature'
+        : heroEngineRaw === 'failed_no_catch' ||
+            heroEngineRaw === 'failed_did_not_catch' ||
+            heroEngineRaw === 'failed_timeout'
+          ? 'Engine did not start  ·  check fuel'
+          : heroEngineRaw === 'failed_low_voltage' || heroEngineRaw === 'failed_no_load'
+            ? 'Engine ran but did not charge'
+            : heroEngine === 'fault'
+              ? 'Engine fault'
+              : null;
+
+  // While the Pi is working through its crank attempts, say which one.
+  const crankAttempt = engineState.data?.crankAttempt;
+  const crankAttempts = engineState.data?.crankAttempts;
+  const heroEngineLabel =
+    heroEngine === 'starting' &&
+    engineState.data?.phase === 'crank_retry_wait' &&
+    typeof crankAttempt === 'number' &&
+    typeof crankAttempts === 'number'
+      ? `Starting ${crankAttempt}/${crankAttempts}`
+      : undefined;
+
+  const onHeroEnginePress = async () => {
+    if (!user || !unitId || heroEngineBusy) return;
+    const stopping = heroEngine === 'running' || heroEngine === 'starting';
+    const ok = await confirm(
+      stopping
+        ? {
+            title: 'Stop engine?',
+            message: 'Ends the current charge run and shuts the engine down.',
+            confirmLabel: 'Stop',
+            destructive: true,
+          }
+        : {
+            title: 'Start engine?',
+            message:
+              'Starts the engine and begins charging the battery. Make sure the ' +
+              'area around the unit is clear.',
+            confirmLabel: 'Start',
+            destructive: true,
+          },
+    );
+    if (!ok) return;
+    setHeroEngineBusy(true);
+    setHeroNotice(null);
+    stopWatchingRun.current?.();
+    stopWatchingRun.current = null;
+    try {
+      if (stopping) {
+        await stopEngine(unitId, user.uid);
+      } else {
+        const commandId = await runEngine(unitId, user.uid);
+        stopWatchingRun.current = watchCommand(unitId, commandId, (result) => {
+          stopWatchingRun.current = null;
+          if (result.ok) return;
+          const err = result.error ?? '';
+          // A failed start already shows as the red engine fault strip
+          // (driven by current/engine), so don't say it twice.
+          if (err.includes('did not start')) return;
+          setHeroNotice(
+            err.includes('unknown command kind')
+              ? 'This unit needs a software update before it can be started from here'
+              : err === 'timeout'
+                ? 'No response from the unit  ·  it may be offline'
+                : `Start failed  ·  ${err}`,
+          );
+        });
+      }
+    } catch (e) {
+      console.warn('[dashboard] hero engine command failed', e);
+      setHeroNotice('Could not send the command  ·  check your connection');
+    } finally {
+      // A start can run to five cranks with short gaps (about 45 s), and the
+      // pill reads "Starting" for all of it; this only blocks a double tap.
+      // A stop waits up to 15 s for the engine to spin down.
+      setTimeout(() => setHeroEngineBusy(false), stopping ? 18000 : 15000);
+    }
+  };
+
+  const onHeroAcPress = async () => {
+    // Turning AC off drops whatever the customer has plugged in, so that
+    // direction asks first. Turning it on does not.
+    if (acCutoffActive && !snapshot?.ac_active) {
+      const ok = await confirm({
+        title: 'Battery is low',
+        message:
+          'The unit switched AC off to keep a reserve for itself and for starting the engine. ' +
+          'It will switch AC back on by itself at 20%. If you turn AC on now and the battery ' +
+          'is still at or below 10%, the unit will switch it off again.',
+        confirmLabel: 'Turn on anyway',
+        destructive: true,
+      });
+      if (!ok) return;
+    } else if (snapshot?.ac_active) {
+      const ok = await confirm({
+        title: 'Turn AC outlets off?',
+        message: 'Anything plugged into the unit will lose power.',
+        confirmLabel: 'Turn off',
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    await onAcPress();
+  };
+
   // Unit resolution comes first, and each outcome gets its own state. Without
   // these, a null unitId falls through to "NO TELEMETRY YET" below, which
   // blames the generator for what is really "we don't know which generator
@@ -427,6 +600,11 @@ export function DashboardScreen() {
           ? 'throttled earlier since boot'
           : `load ${snapshot.pi_load_1min?.toFixed(2) ?? '—'}`;
 
+  // Units reach the cloud over Starlink, so telemetry freshness is the best
+  // link signal available until the Pi publishes dish status and speed.
+  const heroLink: HeroLinkState =
+    staleness === 'fresh' ? 'online' : staleness === 'stale' ? 'weak' : 'offline';
+
   const chargeAmps = showChargeTile
     ? Math.abs(snapshot.motor_amps_in as number)
     : null;
@@ -451,6 +629,28 @@ export function DashboardScreen() {
         <UnitSwitcher />
         <FuelAlertBanner unitId={unitId} />
         <BillingAlertBanner unitId={unitId} />
+
+        <UnitHero
+          engine={heroEngine}
+          engineFault={heroEngineFault}
+          engineLabel={heroEngineLabel}
+          acOn={snapshot.lcd_lit === false ? null : snapshot.ac_active}
+          link={heroLink}
+          notice={
+            heroNotice ??
+            (acCutoffActive ? 'AC off to protect the battery  ·  back on at 20%' : null)
+          }
+          onEnginePress={onHeroEnginePress}
+          onAcPress={onHeroAcPress}
+          engineBusy={heroEngineBusy || !user}
+          acBusy={acBusy || !user}
+        />
+
+        <AutoRechargeToggle
+          enabled={autoRecharge}
+          onChange={onAutoRechargeChange}
+          disabled={!user || chargeConfig.loading}
+        />
 
         <CornerBrackets style={styles.hero}>
           <View style={styles.heroInner}>
@@ -555,11 +755,6 @@ export function DashboardScreen() {
             label={wakeBusy ? 'Waking…' : 'Wake LCD'}
             onPress={onWakePress}
             disabled={wakeBusy || !user}
-          />
-          <SecondaryCTA
-            label={acBusy ? 'Pressing…' : 'Aux'}
-            onPress={onAcPress}
-            disabled={acBusy || !user}
           />
         </View>
 

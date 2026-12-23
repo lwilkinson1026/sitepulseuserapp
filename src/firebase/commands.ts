@@ -10,10 +10,13 @@
 import {
   addDoc,
   collection,
+  doc,
+  onSnapshot,
   serverTimestamp,
 } from 'firebase/firestore';
 import { getFirebase } from './config';
 import type {
+  CommandDoc,
   CommandKind,
   ChargeConfig,
   LightConfig,
@@ -195,8 +198,54 @@ export function tuneCharge(unitId: string, uid: string, currentAmps: number) {
   return issueCommand(unitId, uid, 'engine.charge.tune', { currentAmps });
 }
 
+// Start the engine and begin charging, as one Pi-side step. This is the
+// user-facing "start engine" action: the Pi runs the same start cycle the
+// supervisor uses (crank retries, chained charge), so nothing depends on the
+// app staying open between the start and the charge.
+export function runEngine(unitId: string, uid: string) {
+  return issueCommand(unitId, uid, 'engine.run', {});
+}
+
 // Graceful shutdown: aborts any active charge loop, opens the spark relay,
 // waits for RPM to fall under idle threshold.
 export function stopEngine(unitId: string, uid: string) {
   return issueCommand(unitId, uid, 'engine.stop', {});
+}
+
+// Watch one command until the Pi acks it (or `timeoutMs` passes) and report
+// the outcome once. Returns an unsubscribe for early teardown. `error` is the
+// Pi's own message when it acked the command as failed; 'timeout' means no
+// ack arrived, which usually means the unit is offline.
+export function watchCommand(
+  unitId: string,
+  commandId: string,
+  onResult: (result: { ok: boolean; error?: string }) => void,
+  timeoutMs = 120_000,
+): () => void {
+  const { db } = getFirebase();
+  let done = false;
+  const finish = (result: { ok: boolean; error?: string }) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    unsub();
+    onResult(result);
+  };
+  const timer = setTimeout(() => finish({ ok: false, error: 'timeout' }), timeoutMs);
+  const unsub = onSnapshot(
+    doc(db, 'units', unitId, 'commands', commandId),
+    (snap) => {
+      const data = snap.data() as CommandDoc | undefined;
+      if (!data) return;
+      if (data.status === 'ack') finish({ ok: true });
+      else if (data.status === 'failed') finish({ ok: false, error: data.error ?? 'failed' });
+    },
+    (err) => finish({ ok: false, error: err.message }),
+  );
+  return () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    unsub();
+  };
 }

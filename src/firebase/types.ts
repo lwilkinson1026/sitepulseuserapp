@@ -181,7 +181,11 @@ export type CommandKind =
   | 'engine.charge'
   // Live tune of an already-running charge loop (phase G.4.1)
   | 'engine.charge.tune'
-  | 'engine.stop';
+  | 'engine.stop'
+  // Start + charge as one step, run by the supervisor's own start cycle.
+  // This is what the dashboard's engine tap sends. Needs Pi code that has
+  // the engine.run handler; older units ack it as an unknown command kind.
+  | 'engine.run';
 
 export type CommandStatus = 'pending' | 'ack' | 'failed';
 
@@ -296,7 +300,7 @@ export interface ChargeConfig {
   socStart: number;                // legacy — supervisor uses voltageStart
   socStop: number;                 // legacy — supervisor uses voltageStop
   socCritical: number;             // legacy — supervisor uses voltageCritical
-  quietHours: { start: string; end: string };
+  quietHours: { start: string; end: string };  // ignored by the Pi since 2026-12-23
   allowQuietOverride: boolean;     // if true, critical SoC overrides quiet hrs
 }
 
@@ -332,15 +336,20 @@ export interface EngineSupervisorConfig {
 
   tickIntervalSec: number;
   actionCooldownSec: number;
-  respectQuietHours: boolean;
+  respectQuietHours: boolean;      // ignored: quiet hours were removed 2026-12-23
 
   // Cold-start crank retry. A cold engine typically needs two cranks to
   // fire; the Pi re-cranks after a failed_no_catch instead of leaving the
   // failed state for manual review. crankRetryMax = EXTRA attempts after
   // the first. bogRetryWindowSec covers the "fired briefly then died"
   // case (failed_engine_bogged shortly after auto-start).
-  crankRetryMax?: number;
-  crankRetryDelaySec?: number;
+  crankRetryMax?: number;          // no longer read by the Pi (see crankAttempts)
+  crankRetryDelaySec?: number;     // no longer read by the Pi (see crankRetryGapSec)
+  crankAttempts?: number;          // TOTAL cranks per start cycle (Pi default 5)
+  crankRetryGapSec?: number;       // pause between cranks (Pi default 5)
+  acCutoffEnabled?: boolean;       // low-battery AC cutoff (Pi default true)
+  acCutoffSoc?: number;            // AC off at or below this % (Pi default 10)
+  acRestoreSoc?: number;           // AC back on at or above this % (Pi default 20)
   bogRetryWindowSec?: number;
 }
 
@@ -409,6 +418,15 @@ export interface RelaysState {
   lastChangedBy: 'app' | 'physical' | 'sentry' | 'engine';
 }
 
+// units/{unitId}/current/acCutoff — written by pi/ac_guard.py. `active` means
+// the unit itself switched AC off to protect the battery reserve and will
+// switch it back on when the battery recovers.
+export interface AcCutoffState {
+  active?: boolean;
+  cutAt?: Timestamp;
+  socAtCut?: number;
+}
+
 export interface SentryState {
   armed: boolean;
   lastMotionAt: Timestamp | null;
@@ -432,6 +450,7 @@ export type EngineMachineState =
   | 'charging'
   | 'stopping'
   | 'failed_no_load'
+  | 'failed_no_catch'            // what the Pi actually publishes for a missed crank
   | 'failed_did_not_catch'
   | 'failed_timeout'
   | 'failed_overtemp'
@@ -451,6 +470,9 @@ export interface EngineState {
   voltageStop?: number;
   maxDurationSec?: number;
   phase?: string;                  // intra-state phase tag (e.g. 'spark_on')
+  // Set with phase 'crank_retry_wait' while the Pi pauses between cranks.
+  crankAttempt?: number;           // the attempt about to run (2 = second crank)
+  crankAttempts?: number;          // total cranks allowed this start cycle
   error?: string;                  // populated on failed_error
   // Set by engine.stop when spark is off but the engine kept turning; the
   // state stays 'running' (it is). Cleared on the next state change.
@@ -533,7 +555,11 @@ export type EventKind =
   // Sentry scare pulse fired / finished (pi/scheduler.py)
   | 'sentry.scare'
   // Cloud monitor: battery crossed below 10 % (functions/src/grokAlerts.ts)
-  | 'battery.low';
+  | 'battery.low'
+  // Low-battery AC cutoff (pi/ac_guard.py): outlets off at 10 %, on at 20 %.
+  | 'ac.cutoff'
+  | 'ac.restored'
+  | 'ac.cutoff_unconfirmed';
 
 export interface EventDoc {
   kind: EventKind;
