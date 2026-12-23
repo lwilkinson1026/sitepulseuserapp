@@ -201,8 +201,8 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
             "turnOffSparkOnFailure": True,
             # RPM-confirmed catch: a start only counts once the engine holds
             # rpmConfirmMin mechanical RPM within rpmConfirmWindowSec of the
-            # catch. Off by default; turn on per unit (UNIT-002 first).
-            "rpmConfirmEnabled":     False,
+            # catch. On by default since 2026-12-23.
+            "rpmConfirmEnabled":     True,
             "rpmConfirmMin":         4000,  # mechanical RPM; real starts reach 5k+
             "rpmConfirmWindowSec":   25,
             "rpmConfirmHoldMs":      500,

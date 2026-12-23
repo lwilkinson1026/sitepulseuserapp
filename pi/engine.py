@@ -149,13 +149,21 @@ DEFAULT_START_CONFIG: Dict[str, Any] = {
     "chokeEnabled":            False,
     # RPM-confirmed catch. The crank loop's catch test is current-based, and
     # a cold engine that fires a few strokes and sputters passes it (UNIT-002,
-    # Sept 2026: "caught after 1.2s", then dead under load 60s later). With
-    # this on, the start only counts as running once the engine holds
-    # rpmConfirmMin mechanical RPM within rpmConfirmWindowSec of the catch; a
-    # genuine start reaches 5k+ in 10-20s, and anything short of ~4k is a
-    # sputter. A miss ends in failed_no_catch so the supervisor re-cranks
-    # after crankRetryDelaySec instead of waiting for the charge bog check.
-    "rpmConfirmEnabled":       False,
+    # Sept 2026: "caught after 1.2s", then dead under load 60s later; UNIT-004,
+    # Dec 2026: "charging" at 60 RPM and 0.2 A). With this on, the start only
+    # counts as running once the engine holds rpmConfirmMin mechanical RPM
+    # within rpmConfirmWindowSec of the catch; a genuine start reaches 5k+ in
+    # 10-20s, and anything short of ~4k is a sputter. A miss ends in
+    # failed_no_catch with the spark off, so the supervisor re-cranks after
+    # crankRetryGapSec, which is what a person does by hand: kill it and
+    # crank again.
+    #
+    # On by default since 2026-12-23 (was opt-in per unit). If no RPM frames
+    # arrive at all during the window the start is accepted unverified rather
+    # than failed: a dead CAN link must not turn every start into five
+    # killed engines and a flat battery. The charge loop's bog check still
+    # covers that case.
+    "rpmConfirmEnabled":       True,
     "rpmConfirmMin":           4000,          # mechanical RPM
     "rpmConfirmWindowSec":     25.0,          # measured from the catch
     "rpmConfirmHoldMs":        500,           # must stay above rpmConfirmMin this long
@@ -737,7 +745,7 @@ def handle_engine_start(
         # 4. Post-crank
         sequence_total_s = round(time.monotonic() - sequence_started_at, 3)
 
-        confirm_rpm = bool(start_cfg.get("rpmConfirmEnabled", False))
+        confirm_rpm = bool(start_cfg.get("rpmConfirmEnabled", True))
 
         if result.state == "running":
             # Engine caught. Stabilize, then open the choke. Under RPM
@@ -770,7 +778,22 @@ def handle_engine_start(
             peak_rpm = None if peak_erpm is None else peak_erpm // pole_pairs
             if confirmed:
                 result.metadata["confirmedRpm"] = peak_rpm
+                print(f"[engine.start] rpm confirmed: {peak_rpm} rpm (min {min_rpm})", flush=True)
+            elif peak_erpm is None:
+                # No RPM telemetry at all: cannot tell a sputter from a good
+                # start, so accept it as before and say so.
+                result.metadata["rpmConfirm"] = "no_telemetry"
+                print(
+                    "[engine.start] rpm confirm skipped: no VESC RPM frames in "
+                    f"{round(post_catch_s + waited_s, 1)}s; accepting start unverified",
+                    flush=True,
+                )
             else:
+                print(
+                    f"[engine.start] rpm NOT confirmed: peak {peak_rpm} rpm < {min_rpm}; "
+                    "treating as a failed start",
+                    flush=True,
+                )
                 # Caught on current, never ran. Same outcome as a crank that
                 # never fired: cleanup below, and the supervisor re-cranks.
                 result = _CrankResult("failed_no_catch", {
