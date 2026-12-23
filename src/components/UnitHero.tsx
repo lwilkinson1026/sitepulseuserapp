@@ -2,7 +2,9 @@
 //
 // Shows the enclosure with three live areas, in the spirit of the Tesla and
 // Starlink apps:
-//   ENGINE   (engine bay)  tap to start (with charge) / stop
+//   ENGINE   (engine bay)  tap to start (with charge) / stop; a ring around
+//                          the bay spins amber while starting and spins and
+//                          ripples green while charging
 //   AC       (outlet end)  tap to press the AC outlet button
 //   STARLINK (top window)  status only
 //
@@ -13,8 +15,8 @@
 // it at any width. If the image is replaced with a new render, keep the same
 // camera or update the anchor points below.
 //
-// Colour note: the brand rule is "green only as a live dot". The charge line
-// and beam here are a deliberate, approved exception for this screen.
+// Colour note: the brand rule is "green only as a live dot". The rings and
+// the link beam here are a deliberate, approved exception for this screen.
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -50,20 +52,24 @@ type UnitHeroProps = {
   acBusy?: boolean;
 };
 
-// Source image is 1496 x 1383 (outlet-end three-quarter view).
-const IMG_W = 1496;
-const IMG_H = 1383;
+// Source image is 976 x 923: the ray-traced Fusion render, outlet-end
+// three-quarter view (SitePulse-Renders/app-ui/sitepulse_outlet_end_v2.png,
+// cropped to the unit).
+const IMG_W = 976;
+const IMG_H = 923;
 const unitImage = require('../../assets/unit-hero.webp');
 
 // Anchor points in image pixels.
 const P = {
-  starlink: { x: 880, y: 450 },
-  beamEnd: { x: 1130, y: -330 },
-  engine: { x: 190, y: 700 },
-  chargeEnd: { x: 790, y: 1110 },
-  ac: { x: 1230, y: 1090 },
-  acEnd: { x: 1680, y: 1340 },
+  starlink: { x: 560, y: 300 },
+  beamEnd: { x: 760, y: -300 },
+  engine: { x: 110, y: 465 },
+  ac: { x: 800, y: 720 },
 };
+
+// Widest the picture is drawn. Without a cap it fills a desktop browser
+// window and the unit is taller than the screen.
+const MAX_WIDTH = 560;
 
 const ENGINE_WORD: Record<HeroEngineState, string> = {
   off: 'Off',
@@ -228,6 +234,134 @@ function Glow({
   );
 }
 
+// Circular status indicator drawn around a point on the unit.
+//   spin    a bright arc circling a faint ring (engine starting / charging)
+//   ripple  rings that expand outward and fade (power flowing)
+// Both can run together: a charging engine spins and ripples.
+function StatusRing({
+  x,
+  y,
+  size,
+  color,
+  spin,
+  ripple,
+  spinMs = 1400,
+  animate,
+}: {
+  x: number;
+  y: number;
+  size: number;
+  color: string;
+  spin?: boolean;
+  ripple?: boolean;
+  spinMs?: number;
+  animate: boolean;
+}) {
+  const turn = useRef(new Animated.Value(0)).current;
+  const wave = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!animate || !spin) {
+      turn.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(turn, {
+        toValue: 1,
+        duration: spinMs,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [animate, spin, spinMs, turn]);
+
+  useEffect(() => {
+    if (!animate || !ripple) {
+      wave.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(wave, {
+        toValue: 1,
+        duration: 2200,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [animate, ripple, wave]);
+
+  const circle = {
+    position: 'absolute' as const,
+    left: x - size / 2,
+    top: y - size / 2,
+    width: size,
+    height: size,
+    borderRadius: size / 2,
+  };
+  const rotate = turn.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  // Two ripples, half a cycle apart, so one is always visible.
+  const ripples = [0, 0.5].map((offset) => {
+    const t = Animated.modulo(Animated.add(wave, offset), 1);
+    return {
+      scale: t.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1.7] }),
+      opacity: t.interpolate({ inputRange: [0, 0.15, 1], outputRange: [0, 0.6, 0] }),
+    };
+  });
+
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      {ripple && animate
+        ? ripples.map((r, i) => (
+            <Animated.View
+              key={i}
+              style={[
+                circle,
+                {
+                  borderWidth: 1.5,
+                  borderColor: color,
+                  opacity: r.opacity,
+                  transform: [{ scale: r.scale }],
+                },
+              ]}
+            />
+          ))
+        : null}
+      <View style={[circle, { borderWidth: 1, borderColor: color, opacity: 0.3 }]} />
+      {spin ? (
+        <Animated.View
+          style={[
+            circle,
+            {
+              borderWidth: 2.5,
+              borderColor: 'transparent',
+              borderTopColor: color,
+              borderRightColor: color,
+              transform: [{ rotate }],
+              boxShadow: `0 0 14px 0 ${color}55`,
+            },
+          ]}
+        />
+      ) : null}
+      <View
+        style={{
+          position: 'absolute',
+          left: x - 3,
+          top: y - 3,
+          width: 6,
+          height: 6,
+          borderRadius: 3,
+          backgroundColor: color,
+          boxShadow: `0 0 10px 2px ${color}`,
+        }}
+      />
+    </View>
+  );
+}
+
 function Pill({
   label,
   value,
@@ -307,9 +441,8 @@ export function UnitHero({
   const starlink = pt(P.starlink);
   const beamEnd = pt(P.beamEnd);
   const eng = pt(P.engine);
-  const chargeEnd = pt(P.chargeEnd);
   const ac = pt(P.ac);
-  const acEnd = pt(P.acEnd);
+  const ringSize = Math.max(56, imgW * 0.2);
 
   const linkColor =
     link === 'online' ? colors.live : link === 'weak' ? colors.warning : colors.danger;
@@ -351,34 +484,40 @@ export function UnitHero({
             ) : null}
 
             {engine === 'running' ? (
-              <>
-                <Glow x={eng.x} y={eng.y} radius={40} color={colors.live} animate={animate} />
-                <FlowLine
-                  x1={eng.x}
-                  y1={eng.y}
-                  x2={chargeEnd.x}
-                  y2={chargeEnd.y}
-                  color={colors.live}
-                  animate={animate}
-                />
-              </>
+              <StatusRing
+                x={eng.x}
+                y={eng.y}
+                size={ringSize}
+                color={colors.live}
+                spin
+                ripple
+                animate={animate}
+              />
+            ) : null}
+            {engine === 'starting' || engine === 'stopping' ? (
+              <StatusRing
+                x={eng.x}
+                y={eng.y}
+                size={ringSize}
+                color={colors.warning}
+                spin
+                spinMs={900}
+                animate={animate}
+              />
             ) : null}
             {engine === 'fault' ? (
-              <Glow x={eng.x} y={eng.y} radius={40} color={colors.danger} animate={animate} />
+              <StatusRing x={eng.x} y={eng.y} size={ringSize} color={colors.danger} animate={animate} />
             ) : null}
 
             {acOn === true ? (
-              <>
-                <Glow x={ac.x} y={ac.y} radius={30} color={colors.live} animate={animate} />
-                <FlowLine
-                  x1={ac.x}
-                  y1={ac.y}
-                  x2={acEnd.x}
-                  y2={acEnd.y}
-                  color={colors.live}
-                  animate={animate}
-                />
-              </>
+              <StatusRing
+                x={ac.x}
+                y={ac.y}
+                size={ringSize * 0.7}
+                color={colors.live}
+                ripple
+                animate={animate}
+              />
             ) : null}
 
             <Pill
@@ -386,7 +525,7 @@ export function UnitHero({
               value={LINK_WORD[link]}
               dot={linkColor}
               accessibilityLabel={`Starlink ${LINK_WORD[link]}`}
-              style={{ left: Math.max(0, starlink.x - 70), top: starlink.y - 40 }}
+              style={{ left: Math.max(0, starlink.x - 20), top: starlink.y - 22 }}
             />
             <Pill
               label="Engine"
@@ -401,7 +540,7 @@ export function UnitHero({
                     }.`
                   : `Engine ${ENGINE_WORD[engine]}`
               }
-              style={{ left: 0, top: eng.y + 44 }}
+              style={{ left: 0, top: eng.y + ringSize / 2 + 10 }}
             />
             <Pill
               label="AC"
@@ -436,6 +575,9 @@ const styles = StyleSheet.create({
   wrap: {
     gap: spacing.xs,
     overflow: 'hidden',
+    width: '100%',
+    maxWidth: MAX_WIDTH,
+    alignSelf: 'center',
   },
   pill: {
     position: 'absolute',
