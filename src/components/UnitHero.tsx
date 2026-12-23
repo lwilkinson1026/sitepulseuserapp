@@ -539,7 +539,10 @@ export function UnitHero({
                   ? `Starlink ${LINK_WORD[link]}. Tap to run a speed test.`
                   : `Starlink ${LINK_WORD[link]}`
               }
-              style={{ left: Math.max(0, starlink.x - 20), top: starlink.y - 22 }}
+              // Anchored by its right edge: with latency or a speed result
+              // in it the pill is wide, and on a phone a left anchor pushed
+              // it off the side of the screen.
+              style={{ right: Math.max(0, width - starlink.x - 190), top: starlink.y - 22 }}
             />
             <Pill
               label="Engine"
