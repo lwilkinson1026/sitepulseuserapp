@@ -7,6 +7,7 @@ export { LiveDot } from './LiveDot';
 export { Screen } from './Screen';
 export { FuelPanel } from './FuelPanel';
 export { FuelTank } from './FuelTank';
+export { FuelCostLine } from './FuelCostLine';
 export { EnginePanel } from './EnginePanel';
 export { FuelAlertBanner } from './FuelAlertBanner';
 export { BillingPanel, BillingAlertBanner } from './BillingPanel';

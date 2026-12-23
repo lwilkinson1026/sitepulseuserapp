@@ -22,10 +22,12 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useFuelModel } from '../hooks/useFuelModel';
 import { updateFuelSettings } from '../firebase/fuel';
+import { DEFAULT_PRICE_PER_GALLON } from '../lib/fuelCost';
 import { colors, fonts, hairline, spacing, tracking, typeScale } from '../theme';
 
 const FRAMES = [
@@ -160,6 +162,9 @@ export function FuelTank({ unitId, disabled }: FuelTankProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sizing, setSizing] = useState(false);
+  const priceSet = typeof settings.pricePerGallon === 'number';
+  const price = priceSet ? (settings.pricePerGallon as number) : DEFAULT_PRICE_PER_GALLON;
+  const [priceDraft, setPriceDraft] = useState('');
 
   // A different unit, or a different tank size, invalidates an unsaved draft.
   useEffect(() => {
@@ -216,6 +221,23 @@ export function FuelTank({ unitId, disabled }: FuelTankProps) {
     }
   };
 
+  const savePrice = async () => {
+    const v = Number(priceDraft.replace(/[^0-9.]/g, ''));
+    if (!unitId || !isFinite(v) || v <= 0 || v > 50) {
+      setError('Enter a price per gallon, for example 3.89');
+      return;
+    }
+    setError(null);
+    try {
+      await updateFuelSettings(unitId, { pricePerGallon: Math.round(v * 100) / 100 });
+      setPriceDraft('');
+      setSizing(false);
+    } catch (e) {
+      console.warn('[fuel-tank] price save failed', e);
+      setError('Could not save the fuel price');
+    }
+  };
+
   const pickSize = async (size: number) => {
     setSizing(false);
     if (!unitId || size === tank) return;
@@ -251,19 +273,35 @@ export function FuelTank({ unitId, disabled }: FuelTankProps) {
         <Pressable
           onPress={disabled ? undefined : () => setSizing((s) => !s)}
           accessibilityRole="button"
-          accessibilityLabel={`Tank size ${gal(tank)} gallons. Tap to change.`}
+          accessibilityLabel={`Tank size ${gal(tank)} gallons, fuel price ${price.toFixed(2)} dollars a gallon. Tap to change.`}
           hitSlop={8}
         >
-          <Text style={styles.eyebrowLink}>{`${gal(tank)} GAL TANK  ·  CHANGE`}</Text>
+          <Text style={styles.eyebrowLink}>{`${gal(tank)} GAL TANK  ·  $${price.toFixed(2)}/GAL  ·  CHANGE`}</Text>
         </Pressable>
       </View>
 
       {sizing ? (
-        <View style={styles.sizeRow}>
-          {TANK_SIZES.map((s) => (
-            <Btn key={s} label={`${s} gal`} primary={s === tank} onPress={() => pickSize(s)} />
-          ))}
-        </View>
+        <>
+          <View style={styles.sizeRow}>
+            {TANK_SIZES.map((s) => (
+              <Btn key={s} label={`${s} gal`} primary={s === tank} onPress={() => pickSize(s)} />
+            ))}
+          </View>
+          <View style={styles.sizeRow}>
+            <TextInput
+              value={priceDraft}
+              onChangeText={setPriceDraft}
+              placeholder={`Fuel price, $ per gallon (now ${price.toFixed(2)}${priceSet ? '' : ', assumed'})`}
+              placeholderTextColor={colors.textMuted}
+              keyboardType="decimal-pad"
+              inputMode="decimal"
+              accessibilityLabel="Fuel price in dollars per gallon"
+              style={styles.priceInput}
+              onSubmitEditing={savePrice}
+            />
+            <Btn label="Save price" onPress={savePrice} disabled={!priceDraft.trim()} />
+          </View>
+        </>
       ) : null}
 
       <View style={styles.row}>
@@ -349,6 +387,16 @@ const styles = StyleSheet.create({
   sizeRow: {
     flexDirection: 'row',
     gap: spacing.xs,
+  },
+  priceInput: {
+    flex: 1,
+    minHeight: 44,
+    paddingHorizontal: spacing.sm,
+    borderWidth: hairline,
+    borderColor: colors.borderStrong,
+    color: colors.textDisplay,
+    fontFamily: fonts.mono,
+    fontSize: typeScale.bodySM,
   },
   row: {
     flexDirection: 'row',
