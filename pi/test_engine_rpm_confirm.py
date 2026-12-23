@@ -105,8 +105,30 @@ class StartSequence(unittest.TestCase):
             engine.handle_engine_start(None, "UNIT-TEST", {})
         return states, spark, wait
 
+    def test_enabled_by_default(self):
+        self.assertTrue(engine.DEFAULT_START_CONFIG["rpmConfirmEnabled"])
+        states, spark, wait = self._run({}, (True, 70_000, 8.0))
+        wait.assert_called_once()
+        self.assertEqual(states[-1][0], "running")
+
+    def test_unit_004_cold_sputter_is_a_failed_start(self):
+        # UNIT-004 2026-12-23: "charging" at 60 RPM and 0.2 A after a cold crank.
+        states, spark, _ = self._run({}, (False, 60 * 14, 23.0))
+        state, meta = states[-1]
+        self.assertEqual(state, "failed_no_catch")
+        self.assertEqual(meta["peakRpm"], 60)
+        self.assertNotIn("running", [s for s, _ in states])
+        self.assertEqual(spark, ["on", "off"])
+
+    def test_no_rpm_telemetry_accepts_the_start_unverified(self):
+        states, spark, _ = self._run({}, (False, None, 23.0))
+        state, meta = states[-1]
+        self.assertEqual(state, "running")
+        self.assertEqual(meta["rpmConfirm"], "no_telemetry")
+        self.assertEqual(spark, ["on"])
+
     def test_disabled_keeps_old_behaviour(self):
-        states, spark, wait = self._run({}, (False, None, 0))
+        states, spark, wait = self._run({"rpmConfirmEnabled": False}, (False, None, 0))
         wait.assert_not_called()
         self.assertEqual(states[-1][0], "running")
         self.assertEqual(spark, ["on"])

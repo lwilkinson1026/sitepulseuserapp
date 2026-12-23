@@ -400,14 +400,16 @@ export function DashboardScreen() {
                 ? 'No response from the unit  ·  it may be offline'
                 : `Start failed  ·  ${err}`,
           );
-        });
+        }, 300_000);
       }
     } catch (e) {
       console.warn('[dashboard] hero engine command failed', e);
       setHeroNotice('Could not send the command  ·  check your connection');
     } finally {
-      // A start can run to five cranks with short gaps (about 45 s), and the
-      // pill reads "Starting" for all of it; this only blocks a double tap.
+      // A start can run to five cranks, each followed by an RPM check of up
+      // to 25 s, so a hard cold start can take about three minutes (hence the
+      // 5 min watch above). The pill reads "Starting" for all of it; this
+      // only blocks a double tap.
       // A stop waits up to 15 s for the engine to spin down.
       setTimeout(() => setHeroEngineBusy(false), stopping ? 18000 : 15000);
     }
