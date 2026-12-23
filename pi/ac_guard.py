@@ -12,8 +12,9 @@ recharge is enabled.
 
 What it can and cannot know
 ---------------------------
-The only AC control is the Predator's front-panel button, which TOGGLES, and
-the only read-back is `ac_active` decoded from the LCD (see buttons.py). So
+The only AC control is the Predator's front-panel button, which TOGGLES. The
+read-back is the snapshot's `ac_on` (worked out from the output watts, see
+ac_estimator.py), falling back to the LCD's `ac_active` flag. So
 this module is deliberately conservative:
 
   * It presses only when the snapshot says AC is ON (to cut) or OFF (to
@@ -44,11 +45,23 @@ from firebase_admin import firestore
 
 LOW_READINGS_REQUIRED = 2    # consecutive passes at/below the cutoff before acting
 MAX_PRESSES = 3
-CONFIRM_TIMEOUT_S = 12.0     # how long to wait for the LCD to show the new state
+CONFIRM_TIMEOUT_S = 24.0     # how long to wait for the snapshot to show the new state
+                             # (the watts need a few seconds to settle, then two readings)
 CONFIRM_POLL_S = 2.0
 BACKOFF_S = 600.0            # after an unconfirmed press, leave it alone this long
 WAKE_EVERY_S = 120.0
 MIN_RESTORE_GAP = 5          # restore threshold is at least this far above cutoff
+
+
+def _ac_on(snap: Dict[str, Any]) -> bool:
+    """AC outlet state from a snapshot. Prefers `ac_on`, which the publisher
+    works out from the output watts where it can (ac_estimator.py); a snapshot
+    from an older publisher, or one where that is unknown, falls back to the
+    LCD flag."""
+    v = snap.get("ac_on")
+    if v is None:
+        v = snap.get("ac_active")
+    return v is True
 
 
 class AcCutoffGuard:
@@ -79,7 +92,7 @@ class AcCutoffGuard:
             self._low_readings = 0
             return
 
-        ac_on = snap.get("ac_active") is True
+        ac_on = _ac_on(snap)
         self._low_readings = self._low_readings + 1 if soc <= cutoff else 0
         now = time.monotonic()
 
@@ -111,7 +124,7 @@ class AcCutoffGuard:
             after = self._wait_for_ac(False, stop_event)
             if after is None:
                 return  # shutting down
-            if after.get("ac_active") is not True:
+            if not _ac_on(after):
                 self._set_active(True, soc)
                 self._event("ac.cutoff", {
                     "soc": soc, "cutoffSoc": cutoff, "restoreSoc": restore, "presses": press,
@@ -133,7 +146,7 @@ class AcCutoffGuard:
         after = self._wait_for_ac(True, stop_event)
         if after is None:
             return
-        if after.get("ac_active") is True:
+        if _ac_on(after):
             self._set_active(False)
             self._event("ac.restored", {"soc": soc, "by": "auto"})
             print(f"[ac-guard] AC back on at {soc}%", flush=True)
@@ -157,7 +170,7 @@ class AcCutoffGuard:
             else:
                 time.sleep(CONFIRM_POLL_S)
             snap = self._read_snapshot()
-            if (snap.get("ac_active") is True) == want_on:
+            if _ac_on(snap) == want_on:
                 return snap
             if time.monotonic() >= deadline:
                 return snap

@@ -415,10 +415,21 @@ export function DashboardScreen() {
     }
   };
 
+  // Are the AC outlets on? A current Pi works this out from the output watts
+  // (ac_on) and holds it while the panel is dark. An older Pi only has the
+  // LCD flag, which says nothing when the panel is dark.
+  const acOn: boolean | null = !snapshot
+    ? null
+    : snapshot.ac_on !== undefined
+      ? snapshot.ac_on
+      : snapshot.lcd_lit === false
+        ? null
+        : snapshot.ac_active;
+
   const onHeroAcPress = async () => {
     // Turning AC off drops whatever the customer has plugged in, so that
     // direction asks first. Turning it on does not.
-    if (acCutoffActive && !snapshot?.ac_active) {
+    if (acCutoffActive && acOn !== true) {
       const ok = await confirm({
         title: 'Battery is low',
         message:
@@ -429,7 +440,7 @@ export function DashboardScreen() {
         destructive: true,
       });
       if (!ok) return;
-    } else if (snapshot?.ac_active) {
+    } else if (acOn === true) {
       const ok = await confirm({
         title: 'Turn AC outlets off?',
         message: 'Anything plugged into the unit will lose power.',
@@ -636,7 +647,7 @@ export function DashboardScreen() {
           engine={heroEngine}
           engineFault={heroEngineFault}
           engineLabel={heroEngineLabel}
-          acOn={snapshot.lcd_lit === false ? null : snapshot.ac_active}
+          acOn={acOn}
           link={heroLink}
           notice={
             heroNotice ??
@@ -683,7 +694,8 @@ export function DashboardScreen() {
             <Text style={styles.metricUnit}>W</Text>
           </View>
           <Text style={styles.metricSub}>
-            {snapshot.dc_active ? 'DC ●' : 'DC ○'}  ·  {snapshot.ac_active ? 'AC ●' : 'AC ○'}
+            {snapshot.dc_active ? 'DC ●' : 'DC ○'}  ·  {acOn ? 'AC ●' : 'AC ○'}
+            {acOn && typeof snapshot.ac_watts === 'number' ? `  ~${fmt(snapshot.ac_watts, 0)} W` : ''}
           </Text>
         </View>
 
