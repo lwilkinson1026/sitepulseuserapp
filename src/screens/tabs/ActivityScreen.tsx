@@ -49,6 +49,9 @@ const KIND_LABEL: Record<EventKind, string> = {
   'schedule.decision': 'SCHEDULE',
   'sentry.scare':   'SENTRY SCARE',
   'battery.low':    'BATTERY LOW',
+  'ac.cutoff':      'AC OFF  ·  LOW BATTERY',
+  'ac.restored':    'AC BACK ON',
+  'ac.cutoff_unconfirmed': 'AC CUTOFF NOT CONFIRMED',
 };
 
 // Pull a one-line summary out of the event payload. Different event kinds

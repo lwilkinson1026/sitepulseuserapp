@@ -5,7 +5,7 @@ import type { HeroEngineState, HeroLinkState } from '../../components/UnitHero';
 import { useUnitTelemetry } from '../../hooks/useUnitTelemetry';
 import { useUnitDoc } from '../../hooks/useUnitDoc';
 import { useAuth } from '../../hooks/AuthContext';
-import type { ChargeConfig, EngineState } from '../../firebase/types';
+import type { AcCutoffState, ChargeConfig, EngineState } from '../../firebase/types';
 import { useOptimistic } from '../../hooks/useOptimistic';
 import {
   chargeEngine,
@@ -287,6 +287,11 @@ export function DashboardScreen() {
     stopWatchingRun.current = null;
   }, [unitId]);
 
+  // The unit switches its own AC off at 10 % battery and back on at 20 %
+  // (pi/ac_guard.py). When that is why AC is off, say so.
+  const acCutoff = useUnitDoc<AcCutoffState>(unitId, 'current', 'acCutoff');
+  const acCutoffActive = acCutoff.data?.active === true;
+
   // ── Auto recharge (the supervisor's master switch, config/charge.enabled) ──
   const chargeConfig = useUnitDoc<ChargeConfig>(unitId, 'config', 'charge');
   const [autoRecharge, setAutoRechargeOptimistic] = useOptimistic(
@@ -411,7 +416,18 @@ export function DashboardScreen() {
   const onHeroAcPress = async () => {
     // Turning AC off drops whatever the customer has plugged in, so that
     // direction asks first. Turning it on does not.
-    if (snapshot?.ac_active) {
+    if (acCutoffActive && !snapshot?.ac_active) {
+      const ok = await confirm({
+        title: 'Battery is low',
+        message:
+          'The unit switched AC off to keep a reserve for itself and for starting the engine. ' +
+          'It will switch AC back on by itself at 20%. If you turn AC on now and the battery ' +
+          'is still at or below 10%, the unit will switch it off again.',
+        confirmLabel: 'Turn on anyway',
+        destructive: true,
+      });
+      if (!ok) return;
+    } else if (snapshot?.ac_active) {
       const ok = await confirm({
         title: 'Turn AC outlets off?',
         message: 'Anything plugged into the unit will lose power.',
@@ -620,7 +636,10 @@ export function DashboardScreen() {
           engineLabel={heroEngineLabel}
           acOn={snapshot.lcd_lit === false ? null : snapshot.ac_active}
           link={heroLink}
-          notice={heroNotice}
+          notice={
+            heroNotice ??
+            (acCutoffActive ? 'AC off to protect the battery  ·  back on at 20%' : null)
+          }
           onEnginePress={onHeroEnginePress}
           onAcPress={onHeroAcPress}
           engineBusy={heroEngineBusy || !user}

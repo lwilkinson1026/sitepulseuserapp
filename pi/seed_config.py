@@ -303,6 +303,11 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
             # crankRetryMax / crankRetryDelaySec, which are no longer read.)
             "crankAttempts":        5,
             "crankRetryGapSec":     5,
+            # Low-battery AC cutoff (pi/ac_guard.py): outlets off at
+            # acCutoffSoc, back on at acRestoreSoc.
+            "acCutoffEnabled":      True,
+            "acCutoffSoc":          10,
+            "acRestoreSoc":         20,
             # False-catch window: if the charge loop reports
             # failed_engine_bogged within this many seconds of the
             # supervisor's own auto-start and the engine reads stopped,

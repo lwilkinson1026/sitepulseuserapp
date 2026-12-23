@@ -90,6 +90,12 @@ manual control.
 Events go to `units/{u}/events` so the app's existing event feed shows
 auto-actions alongside user-initiated ones.
 
+Low-battery AC cutoff
+---------------------
+Every loop pass, enabled or not, pi/ac_guard.py checks the battery and
+switches the AC outlets off at acCutoffSoc (10 %), back on at acRestoreSoc
+(20 %). See that module for what it can and cannot confirm.
+
 Manual run (`engine.run`)
 -------------------------
 The app's "start engine" tap issues one command, `engine.run`, handled by
@@ -111,6 +117,7 @@ from typing import Any, Dict, Optional, Tuple
 from firebase_admin import firestore
 
 import voltage_soc
+from ac_guard import AcCutoffGuard
 
 
 # ─── defaults ──────────────────────────────────────────────────────────────
@@ -178,6 +185,14 @@ DEFAULT_SUPERVISOR_CONFIG: Dict[str, Any] = {
     # overriding the new defaults.
     "crankAttempts":         5,
     "crankRetryGapSec":      5,
+
+    # Low-battery AC cutoff (pi/ac_guard.py). Switches the AC outlets off at
+    # acCutoffSoc and back on at acRestoreSoc, to keep a reserve for the
+    # controller, the link and an engine crank. Applies whether or not auto
+    # recharge is enabled.
+    "acCutoffEnabled":       True,
+    "acCutoffSoc":           10,
+    "acRestoreSoc":          20,
     # False-catch window. If the charge loop reports failed_engine_bogged
     # within this many seconds of our auto-start, treat it as an engine
     # that fired briefly and died, and re-crank (engine must read stopped
@@ -225,6 +240,7 @@ class EngineSupervisor:
         # Held for the whole of a manual engine.run so two taps can't start
         # two overlapping start cycles.
         self._run_lock = threading.Lock()
+        self._ac_guard = AcCutoffGuard(db, unit_id)
         self._last_retry_guard_warn_at: float = float("-inf")
         # Track whether we've emitted the "enabled" / "disabled" log line
         # so we don't spam on every tick.
@@ -261,6 +277,12 @@ class EngineSupervisor:
                         flush=True,
                     )
                     self._last_enabled_state = enabled
+                # Battery protection first, and regardless of `enabled`: a
+                # unit in manual mode still must not drain itself flat.
+                try:
+                    self._ac_guard.check(cfg, self._stop_event)
+                except Exception as e:
+                    print(f"[supervisor] ac guard error: {e!r}", flush=True)
                 if enabled:
                     self._tick(cfg)
             except Exception as e:

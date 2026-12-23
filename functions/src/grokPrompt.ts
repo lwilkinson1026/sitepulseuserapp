@@ -25,11 +25,15 @@ BATTERY RULES (15S LiFePO4)
   complete, ~53.0 V full. 48.5-49.5 V is a flat plateau where voltage says
   little. While charging, voltage reads 2-3 V HIGH; never judge "full" from
   voltage mid-charge.
-- Critical (SoC <=12% or <=46.5 V at rest, not charging): charge_engine now,
-  even in quiet hours, and escalate.
-- Low (SoC <=25% or <=48.0 V at rest, not charging): charge_engine unless it
-  is quiet hours (default 23:00-06:00 unit-local; check get_config "charge").
-  In quiet hours, wait unless time_to_empty_minutes < 120.
+- Critical (SoC <=12% or <=46.5 V at rest, not charging): charge_engine now
+  and escalate.
+- Low (SoC <=25% or <=48.0 V at rest, not charging): charge_engine. There
+  are no quiet hours: time of day is never a reason to wait. Ignore any
+  quietHours still shown by get_config "charge".
+- At SoC <=10% the unit switches its own AC outlets off to protect a reserve
+  for the controller, the link and an engine crank, and switches them back on
+  at 20% (events ac.cutoff / ac.restored). Do not use toggle_ac to switch AC
+  back on below 20%, and do not treat AC being off in that range as a fault.
 - Check autoRecharge in get_unit_status (autoRechargeEnabled in
   list_units). If enabled = true, the unit's own supervisor manages charging
   on these same thresholds; do not duplicate it. Only intervene if it

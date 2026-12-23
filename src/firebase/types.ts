@@ -347,6 +347,9 @@ export interface EngineSupervisorConfig {
   crankRetryDelaySec?: number;     // no longer read by the Pi (see crankRetryGapSec)
   crankAttempts?: number;          // TOTAL cranks per start cycle (Pi default 5)
   crankRetryGapSec?: number;       // pause between cranks (Pi default 5)
+  acCutoffEnabled?: boolean;       // low-battery AC cutoff (Pi default true)
+  acCutoffSoc?: number;            // AC off at or below this % (Pi default 10)
+  acRestoreSoc?: number;           // AC back on at or above this % (Pi default 20)
   bogRetryWindowSec?: number;
 }
 
@@ -413,6 +416,15 @@ export interface RelaysState {
   channels: Record<'1' | '2' | '3', { state: boolean }>;
   lastChangedAt: Timestamp;
   lastChangedBy: 'app' | 'physical' | 'sentry' | 'engine';
+}
+
+// units/{unitId}/current/acCutoff — written by pi/ac_guard.py. `active` means
+// the unit itself switched AC off to protect the battery reserve and will
+// switch it back on when the battery recovers.
+export interface AcCutoffState {
+  active?: boolean;
+  cutAt?: Timestamp;
+  socAtCut?: number;
 }
 
 export interface SentryState {
@@ -543,7 +555,11 @@ export type EventKind =
   // Sentry scare pulse fired / finished (pi/scheduler.py)
   | 'sentry.scare'
   // Cloud monitor: battery crossed below 10 % (functions/src/grokAlerts.ts)
-  | 'battery.low';
+  | 'battery.low'
+  // Low-battery AC cutoff (pi/ac_guard.py): outlets off at 10 %, on at 20 %.
+  | 'ac.cutoff'
+  | 'ac.restored'
+  | 'ac.cutoff_unconfirmed';
 
 export interface EventDoc {
   kind: EventKind;
