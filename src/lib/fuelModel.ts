@@ -61,6 +61,7 @@ export interface FuelModel {
 
   // Trend / projection
   dailyBurnGallons: number | null;    // trailing-window average, gal/day
+  dailyRuntimeHours: number;          // same window: engine hours per day
   runwayDays: number | null;          // null when burn ≈ 0
   projectedEmptyMs: number | null;
   runtimeTodayHours: number;
@@ -84,7 +85,7 @@ const R_MIN = 0.02;                   // gal/hr — reject calibration below thi
 const R_MAX = 1.0;                    // gal/hr — reject calibration above this
 const EMA_ALPHA = 0.5;                // calibration smoothing weight
 const MIN_CALIB_RUNTIME_HOURS = 0.5;  // ignore intervals with trivial runtime
-const WINDOW_DAYS = 14;               // trailing window for daily-burn average
+const WINDOW_DAYS = 30;               // trailing window for daily-burn average
 const SPARK_DAYS = 14;                // sparkline buckets
 const LOW_PCT = 0.15;                 // low-fuel warning: tank fraction
 const LOW_RUNWAY_DAYS = 1;            // low-fuel warning: projected runway
@@ -323,7 +324,8 @@ export function computeFuelModel(
   const firstEventMs = events.length ? events[0].atMs : nowMs;
   const windowStart = Math.max(nowMs - WINDOW_DAYS * DAY_MS, firstEventMs);
   const windowDays = Math.max(1, (nowMs - windowStart) / DAY_MS);
-  const dailyBurnGallons = (r * runtime(windowStart, nowMs)) / windowDays;
+  const dailyRuntimeHours = runtime(windowStart, nowMs) / windowDays;
+  const dailyBurnGallons = r * dailyRuntimeHours;
 
   let runwayDays: number | null = null;
   let projectedEmptyMs: number | null = null;
@@ -369,6 +371,7 @@ export function computeFuelModel(
     burnedSinceRefuelGallons,
     costSinceRefuel,
     dailyBurnGallons,
+    dailyRuntimeHours,
     runwayDays,
     projectedEmptyMs,
     runtimeTodayHours,
