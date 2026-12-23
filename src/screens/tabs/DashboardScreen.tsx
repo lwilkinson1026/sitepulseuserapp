@@ -54,6 +54,16 @@ const STALENESS_LABEL: Record<string, string> = {
   unknown: '—',
 };
 
+// Starlink reads as weak at or above these (5-minute figures from the Pi).
+const LINK_WEAK_DROP_RATE = 0.05;
+const LINK_WEAK_LATENCY_MS = 150;
+
+function fmtBps(bps: number | undefined | null): string {
+  if (typeof bps !== 'number' || !isFinite(bps)) return '—';
+  if (bps >= 1e6) return `${(bps / 1e6).toFixed(1)} Mbps`;
+  return `${Math.round(bps / 1e3)} kbps`;
+}
+
 function fmt(value: number | undefined | null, digits = 1): string {
   if (value === null || value === undefined || Number.isNaN(value)) return '—';
   return value.toFixed(digits);
@@ -613,10 +623,22 @@ export function DashboardScreen() {
           ? 'throttled earlier since boot'
           : `load ${snapshot.pi_load_1min?.toFixed(2) ?? '—'}`;
 
-  // Units reach the cloud over Starlink, so telemetry freshness is the best
-  // link signal available until the Pi publishes dish status and speed.
+  // Units reach the cloud over Starlink, so telemetry freshness says whether
+  // the link is up at all. While it is, the dish's own figures (published by
+  // a current Pi) say how good it is: sustained packet loss or high latency
+  // reads as weak. Throughput is not used: it is traffic, not capacity.
+  const dishOk = snapshot.starlink_ok === true;
+  const dishLatency = dishOk ? snapshot.starlink_latency_ms ?? null : null;
+  const dishDrop = dishOk ? snapshot.starlink_drop_rate ?? null : null;
+  const dishWeak =
+    (dishDrop !== null && dishDrop >= LINK_WEAK_DROP_RATE) ||
+    (dishLatency !== null && dishLatency >= LINK_WEAK_LATENCY_MS);
   const heroLink: HeroLinkState =
-    staleness === 'fresh' ? 'online' : staleness === 'stale' ? 'weak' : 'offline';
+    staleness === 'fresh'
+      ? dishWeak ? 'weak' : 'online'
+      : staleness === 'stale' ? 'weak' : 'offline';
+  const heroLinkDetail =
+    staleness === 'fresh' && dishLatency !== null ? `${fmt(dishLatency, 0)} ms` : null;
 
   const chargeAmps = showChargeTile
     ? Math.abs(snapshot.motor_amps_in as number)
@@ -649,6 +671,7 @@ export function DashboardScreen() {
           engineLabel={heroEngineLabel}
           acOn={acOn}
           link={heroLink}
+          linkDetail={heroLinkDetail}
           notice={
             heroNotice ??
             (acCutoffActive ? 'AC off to protect the battery  ·  back on at 20%' : null)
@@ -698,6 +721,25 @@ export function DashboardScreen() {
             {acOn && typeof snapshot.ac_watts === 'number' ? `  ~${fmt(snapshot.ac_watts, 0)} W` : ''}
           </Text>
         </View>
+
+        {dishOk && (
+          <View style={styles.metricGroup}>
+            <Eyebrow parts={['Starlink', 'LIVE']} />
+            <View style={styles.metricRow}>
+              <Text style={styles.metricBig}>{fmt(dishLatency, 0)}</Text>
+              <Text style={styles.metricUnit}>ms</Text>
+            </View>
+            <Text style={styles.metricSub}>
+              {dishDrop !== null ? `${fmt(dishDrop * 100, 1)}% dropped` : 'drops —'}
+              {typeof snapshot.starlink_obstructed === 'number'
+                ? `  ·  ${fmt(snapshot.starlink_obstructed * 100, 1)}% obstructed`
+                : ''}
+            </Text>
+            <Text style={styles.metricSub}>
+              Traffic now  ↓ {fmtBps(snapshot.starlink_down_bps)}  ·  ↑ {fmtBps(snapshot.starlink_up_bps)}
+            </Text>
+          </View>
+        )}
 
         {showChargeTile && (
           <View style={styles.metricGroup}>

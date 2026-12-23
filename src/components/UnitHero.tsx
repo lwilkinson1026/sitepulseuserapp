@@ -46,6 +46,8 @@ type UnitHeroProps = {
   /** null = unknown (display asleep / no telemetry). */
   acOn: boolean | null;
   link: HeroLinkState;
+  /** Short extra for the Starlink pill, e.g. "17 ms". */
+  linkDetail?: string | null;
   onEnginePress?: () => void;
   onAcPress?: () => void;
   engineBusy?: boolean;
@@ -419,6 +421,7 @@ export function UnitHero({
   notice,
   acOn,
   link,
+  linkDetail,
   onEnginePress,
   onAcPress,
   engineBusy,
@@ -522,7 +525,7 @@ export function UnitHero({
 
             <Pill
               label="Starlink"
-              value={LINK_WORD[link]}
+              value={linkDetail ? `${LINK_WORD[link]}  ·  ${linkDetail}` : LINK_WORD[link]}
               dot={linkColor}
               accessibilityLabel={`Starlink ${LINK_WORD[link]}`}
               style={{ left: Math.max(0, starlink.x - 20), top: starlink.y - 22 }}
