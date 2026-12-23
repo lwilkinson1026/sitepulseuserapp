@@ -618,13 +618,16 @@ export interface EngineStopPayload {
   socAtStop?: number | null;       // LCD SoC at stop, null if unmapped
 }
 
-export type FuelRefuelMethod = 'full' | 'add';
+export type FuelRefuelMethod = 'full' | 'add' | 'set';
 
 // Payload for a `fuel.refuel` event (written by the app, source: 'app').
 //   method 'full' → tank filled to capacity; `gallons` is the OPTIONAL
 //                   "how much did it take?" amount that, when present, feeds
 //                   burn-rate calibration.
 //   method 'add'  → partial top-off; `gallons` is required.
+//   method 'set'  → the owner stated what is in the tank (dashboard tank);
+//                   `gallons` is null, so it anchors the level without
+//                   feeding burn-rate calibration.
 // `levelAfter` is the app-computed tank level (gallons) right after the fill,
 // persisted so the model can anchor without replaying the whole refuel chain.
 export interface FuelRefuelPayload {

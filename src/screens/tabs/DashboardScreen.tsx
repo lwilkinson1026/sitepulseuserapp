@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { AutoRechargeToggle, BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, Screen, SecondaryCTA, UnitHero, UnitSwitcher } from '../../components';
+import { AutoRechargeToggle, BillingAlertBanner, CornerBrackets, Eyebrow, FigCaption, FuelAlertBanner, FuelTank, Screen, SecondaryCTA, UnitHero, UnitSwitcher } from '../../components';
 import type { HeroEngineState, HeroLinkState } from '../../components/UnitHero';
 import { useUnitTelemetry } from '../../hooks/useUnitTelemetry';
 import { useUnitDoc } from '../../hooks/useUnitDoc';
@@ -748,6 +748,8 @@ export function DashboardScreen() {
           onChange={onAutoRechargeChange}
           disabled={!user || chargeConfig.loading}
         />
+
+        <FuelTank unitId={unitId} disabled={!user} />
 
         <CornerBrackets style={styles.hero}>
           <View style={styles.heroInner}>

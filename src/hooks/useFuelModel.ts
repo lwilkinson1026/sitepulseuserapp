@@ -29,6 +29,8 @@ export interface UseFuelModel {
   settings: FuelSettings;
   error: Error | null;
   refuel: (method: FuelRefuelMethod, gallons: number | null) => Promise<void>;
+  // State what is in the tank right now (gallons).
+  setLevel: (gallons: number) => Promise<void>;
 }
 
 export function useFuelModel(
@@ -41,7 +43,12 @@ export function useFuelModel(
     'fuel',
     'settings',
   );
-  const settings: FuelSettings = settingsDoc.data ?? DEFAULT_FUEL_SETTINGS;
+  // Merged over the defaults: the doc may hold only the fields someone has
+  // changed (for example just the tank size).
+  const settings: FuelSettings = useMemo(
+    () => ({ ...DEFAULT_FUEL_SETTINGS, ...(settingsDoc.data ?? {}) }),
+    [settingsDoc.data],
+  );
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -79,11 +86,17 @@ export function useFuelModel(
     [unitId, model.level, settings.tankGallons],
   );
 
+  const setLevel = useCallback(
+    (gallons: number) => refuel('set', gallons),
+    [refuel],
+  );
+
   return {
     loading: events.loading || settingsDoc.loading,
     model,
     settings,
     error: events.error ?? settingsDoc.error,
     refuel,
+    setLevel,
   };
 }
