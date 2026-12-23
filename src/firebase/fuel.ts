@@ -46,9 +46,16 @@ export async function logRefuel(
   const levelAfter =
     method === 'full'
       ? tankGallons
-      : clamp(currentLevel + (gallons ?? 0), 0, tankGallons);
+      : method === 'set'
+        ? clamp(gallons ?? 0, 0, tankGallons)
+        : clamp(currentLevel + (gallons ?? 0), 0, tankGallons);
 
-  const payload: FuelRefuelPayload = { method, gallons, levelAfter };
+  // A stated level is not a measured pour, so it carries no `gallons`.
+  const payload: FuelRefuelPayload = {
+    method,
+    gallons: method === 'set' ? null : gallons,
+    levelAfter,
+  };
 
   const { db } = getFirebase();
   const ref = await addDoc(collection(db, 'units', unitId, 'events'), {

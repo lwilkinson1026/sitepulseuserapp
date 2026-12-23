@@ -74,7 +74,9 @@ export interface FuelModel {
 }
 
 export const FUEL_DEFAULTS = {
-  tankGallons: 5.0,
+  // The Sitepulse fuel caddy. Units with a different tank set their own size
+  // in fuel/settings (the dashboard tank's CHANGE link).
+  tankGallons: 30.0,
   seedBurnRateGalPerHour: 0.2,
 } as const;
 
