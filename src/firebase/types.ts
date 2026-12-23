@@ -69,6 +69,14 @@ export interface TelemetrySnapshot {
   dc_active: boolean;              // DC outlet button enabled
   ac_active: boolean;              // AC inverter on. False whenever charging — the LCD sets the
                                    // same bit for AC input, so it is only read while outputting.
+  // Best answer for "are the AC outlets on": worked out on the Pi from the
+  // output watts (the step at each button press, then the level against the
+  // learned DC baseline), falling back to ac_active. Held while the panel is
+  // dark. Absent on a Pi older than 2026-12-23: use ac_active.
+  ac_on?: boolean | null;
+  ac_on_source?: 'watts' | 'held' | 'lcd' | 'none';
+  ac_watts?: number | null;        // estimated AC share of output_watts
+  ac_baseline_watts?: number | null;
   output_mode: 'AC' | 'DC' | 'AC+DC' | 'off';
   output_watts: number | null;     // current draw in watts (null if any digit unmapped, and
                                    // always null while charging: the WATTS legend is unlit)

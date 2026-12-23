@@ -46,6 +46,7 @@ from typing import Optional
 import firebase_admin
 from firebase_admin import credentials, firestore
 
+import ac_estimator
 import burst
 import lcd_state
 import pi_health
@@ -229,6 +230,8 @@ _vesc: Optional[VescListener] = None
 # the inverter's AC on or off while the engine runs except a button press,
 # which the listener performs and the next lit frame confirms.
 _last_ac_active: Optional[bool] = None
+# Outlet state worked out from the output watts; see ac_estimator.py.
+_ac_est: Optional[ac_estimator.AcEstimator] = None
 _soc_ref: Optional[int] = None
 _soc_ref_at: float = 0.0
 
@@ -414,6 +417,20 @@ def build_snapshot() -> Optional[dict]:
 
     if PUBLISH_RAW:
         snap["raw_frame_hex"] = " ".join(f"{b:02X}" for b in stats.last_raw_frame)
+
+    # ── AC outlet state from the watts ────────────────────────────────────
+    # ac_active above stays the raw LCD flag. ac_on is the best answer we
+    # have: the watts where they can say, otherwise that same flag. After the
+    # staleness gate on purpose, so a dark panel feeds it no reading.
+    if ac_estimator.ENABLED:
+        global _ac_est
+        if _ac_est is None:
+            _ac_est = ac_estimator.AcEstimator()
+        snap.update(_ac_est.observe(
+            snap["output_watts"],
+            snap["ac_active"] if snap["lcd_lit"] else None,
+            press_at=ac_estimator.read_press(),
+        ))
 
     # Merge in the latest VESC motor-controller telemetry. The listener
     # maintains its own thread-safe latest-value cache; we just pull a

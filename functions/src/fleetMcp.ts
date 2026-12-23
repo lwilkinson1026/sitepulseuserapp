@@ -326,7 +326,7 @@ function buildServer(): McpServer {
         batterySocPct: s?.battery_soc ?? null,
         packVolts: s?.motor_volts ?? null,
         outputWatts: s?.output_watts ?? null,
-        acOn: s?.ac_active ?? null,
+        acOn: s?.ac_on ?? s?.ac_active ?? null,
         engineState: engine?.state ?? 'unknown',
         engineChargingBattery: motorView(snapshot, engine, recharge.polePairs, Date.now()).engineChargingBattery,
         autoRechargeEnabled: recharge.enabled,

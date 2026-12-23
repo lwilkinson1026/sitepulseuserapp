@@ -113,7 +113,7 @@ export function cleanSnapshot(s: Doc | null): Doc | null {
   };
   if (temp !== null && !tempOk) out.motor_temp_note = 'No usable motor temperature sensor on this unit; not a fault.';
   if (!lit) {
-    for (const k of ['ac_active', 'dc_active', 'output_mode', 'output_watts']) out[k] = null;
+    for (const k of ['ac_active', 'dc_active', 'output_mode', 'output_watts', 'ac_watts']) out[k] = null;
   }
   return out;
 }

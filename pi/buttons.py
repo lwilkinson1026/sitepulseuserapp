@@ -42,8 +42,10 @@ Hardware notes:
   - pi/bench_button_sim.py drives the same pins and cannot run while the
     listener holds them ('GPIO busy'). Stop the listener first.
   - The AC button has no read-back: each press flips the outlet and the Pi
-    cannot tell which way. The LCD decoder's ac_active is the only signal,
-    and on UNIT-001 it has not yet been seen to follow a press.
+    cannot tell which way. The LCD decoder's ac_active has not been seen to
+    follow a press on UNIT-001, so the publisher also works the state out
+    from the step in output watts around each press (ac_estimator.py) and
+    publishes the result as ac_on.
 """
 
 from __future__ import annotations
@@ -55,6 +57,7 @@ from typing import Any, Dict, Optional
 
 from firebase_admin import firestore
 
+import ac_estimator
 import burst
 import lcd_state
 
@@ -386,7 +389,12 @@ def press_ac(
     outlet state; there is no read-back. None uses AC_TOGGLE_DEFAULT_PRESS_S."""
     if press_duration_s is None:
         press_duration_s = AC_TOGGLE_DEFAULT_PRESS_S
+    # Publish briskly around the press so the publisher catches the step in
+    # output watts, which is how the outlet state is confirmed (see
+    # ac_estimator.py). AC presses are rare, unlike the periodic LCD wake.
+    burst.request(f"ac.press {unit_id}")
     held = _press("ac", press_duration_s)
+    ac_estimator.note_press(_last_press["ac"]["releasedAt"])
     _mirror(db, unit_id, "ac", held)
 
 
